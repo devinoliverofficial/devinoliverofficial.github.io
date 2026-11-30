@@ -74,16 +74,19 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Use the newest Xcode 26 (Apple only accepts uploads built with Xcode 26 or later)
+      - name: Use the newest Xcode 27, else the newest Xcode 26 (Apple asks for Xcode 27 from April 2027; check build only)
         run: |
           set -euo pipefail
+          echo "Every Xcode on this runner:"; ls -d /Applications/Xcode*.app 2>/dev/null || true
           pick=""
           for app in $(ls -d /Applications/Xcode_26*.app 2>/dev/null | grep -v -i -E 'beta|rc|release_candidate' | sort -V); do pick="$app"; done
+          for app in $(ls -d /Applications/Xcode_27*.app 2>/dev/null | grep -v -i -E 'beta|rc|release_candidate' | sort -V); do pick="$app"; done
           if [ -n "$pick" ]; then sudo xcode-select -s "$pick/Contents/Developer"; fi
           xcodebuild -version
+          xcodebuild -showsdks | grep -i ios || true
           v="$(xcodebuild -version | awk 'NR==1{print $2}')"
           case "$v" in
-            26|26.*) ;;
+            26|26.*|27|27.*) ;;
             *) echo "Xcode $v is older than 26, which Apple no longer accepts for uploads."; exit 1 ;;
           esac
 
