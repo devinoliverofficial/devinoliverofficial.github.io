@@ -34,6 +34,9 @@
     listTasks = {}, listFailed = {}, listFaceCache = {};
   var myTodoCache = null, myTodoAsk = null, myTodoGen = 0;
   var TODO_COLS = 'id, artist_id, cat, body, assigned_to, due, done_at, created_by, created_at';
+  var todoCatCol = null, todoCatKnown = null;
+  var todoFailed = {};
+  var nudgeKnown = null, nudgeAt = 0, nudgeAskP = null, nudgeMine = {};
   var mySpotCache = null, mySpotAsk = null, mySpotGen = 0;
   var tourSpotCache = {}, tourSpotAsk = {}, tourSpotGen = {}, spotKnown = null, spotProbing = false;
   var SPOT_COLS = 'id, tour_id, city, city_key, name, kind, note, created_at';
@@ -49,6 +52,7 @@
   var pnlKnown = null, pnlProbing = false, pnlList = [], pnlCache = {}, pnlAsk = {}, pnlGen = {};
   var bookCache = {}, bookAsk = {}, bookGen = 0, finishKnown = null, finishProbing = false;
   var pnlBookKnown = null, pnlBookProbing = false;
+  var pnlPlaceKnown = null, pnlPlaceProbing = false;
   var foldsAsked = false, foldsList = [];
   var PNL_FRESH = 5 * 60 * 1000;
   var FLYER_FRESH = 300e3;
@@ -404,6 +408,24 @@
     fact: 'signal_fact_delete', pitch: 'signal_pitch_delete', confirmation: 'signal_confirmation_delete',
     asset: 'signal_asset_delete', post: 'signal_post_delete', result: 'signal_result_delete',
     campaign: 'signal_campaign_delete', snapshot: 'signal_snapshot_delete' };
+  var MERCH_SAVES = { product: 'merchroom_product_save', move: 'merchroom_move_save', night: 'merchroom_night_save', sale: 'merchroom_sale_save' };
+  var MERCH_DELETES = { move: 'merchroom_move_delete', night: 'merchroom_night_delete', sale: 'merchroom_sale_delete' };
+  function merchError(e) {
+    var msg = String(e && e.message || '');
+    var bad = /merchroom_bad: ?([a-z_ ]*)/.exec(msg);
+    if (bad) { var x = err('invalid'); x.field = String(bad[1] || '').trim(); return x; }
+    if (/merchroom_full/.test(msg)) return err('full');
+    if (e && e.code === '42501') return err('permission');
+    return mapError(e);
+  }
+  async function merchRpc(fn, args) {
+    if (!sb || !session) throw err('unavailable');
+    var q;
+    try { q = await sgLimit(sb.rpc(fn, args), 20000); }
+    catch (e) { throw e && e.code === 'offline' ? e : err('offline'); }
+    if (q.error) throw fnMissing(q.error) ? err('unavailable') : merchError(q.error);
+    return q.data;
+  }
   function signalError(e) {
     var msg = String(e && e.message || '');
     var bad = /signal_bad: ?([a-z_]*)/.exec(msg);
@@ -501,6 +523,11 @@
     try { if (typeof indexedDB !== 'undefined' && indexedDB) indexedDB.deleteDatabase('gr-signal'); } catch (e) {   }
     try {
       Object.keys(localStorage).forEach(function (k) { if (/^gr\.signal\./.test(k)) localStorage.removeItem(k); });
+    } catch (e) {   }
+    try { if (typeof window !== 'undefined' && typeof window.GR_MERCH_FORGET === 'function') window.GR_MERCH_FORGET(); } catch (e) {   }
+    try { if (typeof indexedDB !== 'undefined' && indexedDB) indexedDB.deleteDatabase('gr-merch'); } catch (e) {   }
+    try {
+      Object.keys(localStorage).forEach(function (k) { if (/^gr\.merch\./.test(k)) localStorage.removeItem(k); });
     } catch (e) {   }
   }
   function suggestClear() {
@@ -2005,6 +2032,52 @@
       if (!fn || !id) throw err('invalid');
       return (await signalRpc(fn, { p_id: String(id) })) === true;
     },
+    merchMay: async function () {
+      if (!sb || !session) return false;
+      var q;
+      try { q = await sgLimit(sb.rpc('signal_may'), 15000); }
+      catch (e) { throw err('offline'); }
+      if (q.error) { if (fnMissing(q.error)) return false; throw err('offline'); }
+      return q.data === true;
+    },
+    merchRoom: async function () {
+      if (!sb || !session) return null;
+      var q;
+      try { q = await sgLimit(sb.rpc('merchroom_room'), 20000); }
+      catch (e) { throw e && e.code === 'offline' ? e : err('offline'); }
+      if (q.error) { if (fnMissing(q.error)) return null; throw merchError(q.error); }
+      return isObj(q.data) ? q.data : null;
+    },
+    merchSave: async function (kind, row) {
+      var fn = Object.prototype.hasOwnProperty.call(MERCH_SAVES, kind) ? MERCH_SAVES[kind] : '';
+      if (!fn || !isObj(row) || !row.id) throw err('invalid');
+      var d = await merchRpc(fn, { p: row });
+      return isObj(d) ? d : null;
+    },
+    merchDelete: async function (kind, id) {
+      var fn = Object.prototype.hasOwnProperty.call(MERCH_DELETES, kind) ? MERCH_DELETES[kind] : '';
+      if (!fn || !id) throw err('invalid');
+      return (await merchRpc(fn, { p_id: String(id) })) === true;
+    },
+    merchSquare: async function () {
+      if (!sb || !session) return null;
+      var q;
+      try { q = await sgLimit(sb.rpc('merchroom_square'), 20000); }
+      catch (e) { throw e && e.code === 'offline' ? e : err('offline'); }
+      if (q.error) { if (fnMissing(q.error)) return { missing: true }; throw merchError(q.error); }
+      return isObj(q.data) ? q.data : null;
+    },
+    merchSquareMatch: async function (p) {
+      if (!isObj(p) || !p.variation_id) throw err('invalid');
+      var row = { variation_id: String(p.variation_id), product_id: p.product_id ? String(p.product_id) : null };
+      if (row.product_id) row.size = String(p.size || 'One size');
+      var d = await merchRpc('merchroom_square_match_save', { p: row });
+      return isObj(d) ? d : null;
+    },
+    merchSquareRefresh: async function () {
+      var d = await merchRpc('merchroom_square_refresh', {});
+      return isObj(d) ? d : { asked: false };
+    },
     signalAnalyze: async function (req, opts) {
       var o = opts || {};
       if (!sb || !session) throw err('unavailable');
@@ -2643,6 +2716,13 @@
       if (pnlBookKnown === null) pnlBookProbe();
       return pnlBookKnown === true;
     },
+    pnlPlaceOn: function () {
+      if (pnlPlaceKnown === null) pnlPlaceProbe();
+      return pnlPlaceKnown === true;
+    },
+    pnlPlaceAsk: function () {
+      return Promise.resolve(pnlPlaceKnown === null ? pnlPlaceProbe() : null).then(function () { return pnlPlaceKnown === true; });
+    },
     tourFresh: async function (id) {
       if (!session || !id) return null;
       var q = await sb.from('tours').select('doc').eq('id', String(id)).maybeSingle();
@@ -2949,14 +3029,59 @@
       var c = todoCache[artistId];
       return c && c.data && c.data.can ? c.data.invites : null;
     },
+    todoListState: function (artistId) {
+      if (todoKnown !== true) return 'none';
+      var c = todoCache[artistId];
+      if (c && c.data) return c.data.can ? 'ok' : 'none';
+      return todoFailed[artistId] ? 'failed' : 'loading';
+    },
     todoRolesOn: function () { return todoRoles === true; },
+    todoCatsOn: function () { return todoKnown === true && todoCatKnown === true && todoCatCol !== false; },
+    todoCats: function (artistId) {
+      if (todoKnown !== true) return null;
+      var c = todoCache[artistId];
+      return c && c.data && c.data.can ? (c.data.cats || []) : null;
+    },
+    todoCatAdd: async function (artistId, name) {
+      if (!session) throw err('unavailable');
+      var n = String(name || '');
+      var q = await sb.from('todo_categories').insert({ artist_id: artistId, name: n, created_by: session.user.id }).select('name').single();
+      var kept = q.data && q.data.name ? String(q.data.name) : '';
+      if (q.error) {
+        var msg = String(q.error.message || '');
+        if (/todo_cat_full/.test(msg)) return { ok: false, why: 'full' };
+        if (/todo_cat_builtin/.test(msg)) return { ok: false, why: 'builtin' };
+        if (q.error.code === '23514') return { ok: false, why: 'shape' };
+        if (tableMissing(q.error)) { todoCatKnown = false; emit('tours'); throw err('unavailable'); }
+        if (q.error.code !== '23505') throw todoError(q.error);
+        var all = await sb.from('todo_categories').select('name').eq('artist_id', artistId);
+        if (all.error) throw todoError(all.error);
+        var hit = (all.data || []).filter(function (r) { return String(r.name || '').toLowerCase() === n.toLowerCase(); })[0];
+        if (!hit) throw err('unavailable');
+        kept = String(hit.name);
+      }
+      todoCatKnown = true;
+      var c = todoCache[artistId];
+      if (c && c.data && c.data.can) {
+        c.data.cats = c.data.cats || [];
+        if (!c.data.cats.some(function (x) { return x.toLowerCase() === kept.toLowerCase(); })) c.data.cats.push(kept);
+      }
+      todoStale(); emit('tours');
+      return { ok: true, name: kept };
+    },
     todoAdd: async function (artistId, cat, body, more) {
       if (!session) throw err('unavailable');
       var m = isObj(more) ? more : {};
       var row = { artist_id: artistId, cat: String(cat || 'other'),
         body: Array.from(String(body || '').trim()).slice(0, 300).join(''),
         assigned_to: m.assignedTo || null, due: m.due || null, created_by: session.user.id };
-      var q = await sb.from('todo_items').insert(row).select(TODO_COLS).single();
+      if (m.catName && todoCatCol !== false) row.cat_name = String(m.catName);
+      var q = await sb.from('todo_items').insert(row).select(todoCols()).single();
+      if (q.error && todoCatCol !== false && columnMissing(q.error)) {
+        todoCatCol = false;
+        delete row.cat_name;
+        q = await sb.from('todo_items').insert(row).select(TODO_COLS).single();
+      }
       if (q.error) throw todoError(q.error);
       var c = todoCache[artistId];
       if (c && c.data && c.data.can) c.data.items.push(todoShape(q.data, c.data.names));
@@ -2969,9 +3094,16 @@
       if ('done' in p) row.done_at = p.done ? new Date().toISOString() : null;
       if ('body' in p) row.body = Array.from(String(p.body || '').trim()).slice(0, 300).join('');
       if ('cat' in p) row.cat = String(p.cat || 'other');
+      if ('catName' in p && todoCatCol !== false) row.cat_name = p.catName ? String(p.catName) : null;
       if ('assignedTo' in p) row.assigned_to = p.assignedTo || null;
       if ('due' in p) row.due = p.due || null;
-      var q = await sb.from('todo_items').update(row).eq('id', id).select(TODO_COLS);
+      var q = await sb.from('todo_items').update(row).eq('id', id).select(todoCols());
+      if (q.error && todoCatCol !== false && columnMissing(q.error)) {
+        todoCatCol = false;
+        delete row.cat_name;
+        if (!Object.keys(row).length) return;
+        q = await sb.from('todo_items').update(row).eq('id', id).select(TODO_COLS);
+      }
       if (q.error) throw todoError(q.error);
       if (!q.data || !q.data.length) throw err('permission');
       todoPutBack(q.data[0]);
@@ -3023,6 +3155,27 @@
       var c = myTodoCache;
       if (!c || c.stale || fresh || Date.now() - c.at > FLOWERS_FRESH) loadMyTodos();
       return c ? c.data : null;
+    },
+    nudgesOn: function () {
+      if (!session) return false;
+      if (nudgeKnown !== false && (nudgeKnown === null || Date.now() - nudgeAt > FLOWERS_FRESH)) loadNudges();
+      return nudgeKnown === true;
+    },
+    nudgedAt: function (key, to) {
+      var at = nudgeMine[String(key || '') + '|' + String(to || '')] || '';
+      return at && Date.now() - Date.parse(at) < 12 * 3600e3 ? at : '';
+    },
+    nudge: async function (key, to) {
+      var k = String(key || ''), who = String(to || '');
+      var a = /^todo:(\d{1,15})$/.exec(k), l = /^list:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):([A-Za-z0-9_-]{1,64})$/i.exec(k);
+      if (!session || (!a && !l) || !LINK_UUID.test(who)) throw err('unavailable');
+      var q = a ? await sb.rpc('todo_nudge', { p_item: Number(a[1]), p_to: who }) : await sb.rpc('list_nudge', { p_list: l[1], p_task: l[2], p_to: who });
+      if (q.error) throw mapError(q.error);
+      var out = isObj(q.data) ? q.data : { ok: false, why: 'gone' };
+      if ((out.ok === true || out.why === 'soon') && out.at) nudgeMine[k + '|' + who] = String(out.at);
+      if (/^(moved|done|nobody|gone)$/.test(String(out.why || ''))) { if (a) todoStale(); else listStale(true); }
+      emit('tours');
+      return out;
     },
     teamArtists: async function () {
       if (!session) return [];
@@ -4299,6 +4452,16 @@
       else if (fnMissing(q.error)) pnlBookKnown = false;
     }, function () { pnlBookProbing = false; });
   }
+  function pnlPlaceProbe() {
+    if (pnlPlaceProbing) return pnlPlaceProbing;
+    if (!session) return Promise.resolve();
+    pnlPlaceProbing = sb.rpc('pnl_place_on').then(function (q) {
+      pnlPlaceProbing = false;
+      if (!q.error) { pnlPlaceKnown = q.data === true; if (pnlPlaceKnown) emit('tours'); }
+      else if (fnMissing(q.error)) pnlPlaceKnown = false;
+    }, function () { pnlPlaceProbing = false; });
+    return pnlPlaceProbing;
+  }
   async function finishCall(fn, id) {
     if (!session) throw err('session');
     var q = await sb.rpc(fn, { t_id: id });
@@ -4653,6 +4816,11 @@
     myTodoGen += 1;
     if (myTodoCache) myTodoCache.stale = true;
   }
+  function todoMissed(artistId) {
+    if (todoCache[artistId] || todoKnown !== true || todoFailed[artistId]) return;
+    todoFailed[artistId] = true;
+    emit('tours');
+  }
   function todoError(e) {
     if (tableMissing(e)) { todoKnown = false; emit('tours'); return err('unavailable'); }
     if (/500 tasks/.test(String(e && e.message || ''))) {
@@ -4662,9 +4830,46 @@
     return mapError(e);
   }
   function todoShape(r, names) {
-    return { id: r.id, artistId: r.artist_id, cat: r.cat || 'other', body: r.body || '',
+    return { id: r.id, artistId: r.artist_id, cat: r.cat || 'other', catName: r.cat_name ? String(r.cat_name) : '', body: r.body || '',
       assignedTo: r.assigned_to || null, assignedName: r.assigned_to ? ((names || {})[r.assigned_to] || '') : '',
       due: r.due || null, doneAt: r.done_at || null, createdBy: r.created_by, createdAt: r.created_at };
+  }
+  function todoCols() {
+    return todoCatCol === false ? TODO_COLS : TODO_COLS + ', cat_name';
+  }
+  function todoRead(make) {
+    var cols = todoCols();
+    return make(cols).then(function (q) {
+      if (q && q.error && cols !== TODO_COLS && columnMissing(q.error)) { todoCatCol = false; return make(TODO_COLS); }
+      if (q && !q.error && cols !== TODO_COLS) todoCatCol = true;
+      return q;
+    });
+  }
+  function loadNudges() {
+    if (!session || nudgeAskP) return nudgeAskP;
+    nudgeAt = Date.now();
+    var p = sb.rpc('my_nudges').then(function (q) {
+      if (q.error) {
+        if (fnMissing(q.error)) { nudgeKnown = false; emit('tours'); }
+        return;
+      }
+      var got = {};
+      (Array.isArray(q.data) ? q.data : []).forEach(function (n) {
+        if (!isObj(n)) return;
+        var k = n.kind === 'artist' && n.item != null ? 'todo:' + n.item
+          : n.kind === 'list' && n.list && n.task ? 'list:' + n.list + ':' + n.task : '';
+        if (k && n.to) k += '|' + n.to; else k = '';
+        if (k && (!got[k] || String(n.at) > got[k])) got[k] = String(n.at || '');
+      });
+      Object.keys(nudgeMine).forEach(function (k) { if (!got[k] || nudgeMine[k] > got[k]) got[k] = nudgeMine[k]; });
+      var was = nudgeKnown === true ? JSON.stringify(nudgeMine) : null;
+      nudgeMine = got;
+      nudgeKnown = true;
+      if (JSON.stringify(got) !== was) emit('tours');
+    }, function () {   });
+    var done = p.then(function () { if (nudgeAskP === done) nudgeAskP = null; });
+    nudgeAskP = done;
+    return done;
   }
   function todoPutBack(r) {
     var c = todoCache[r.artist_id];
@@ -4675,7 +4880,7 @@
     }
     if (myTodoCache && myTodoCache.data) myTodoCache.data.forEach(function (x) {
       if (x.id !== r.id) return;
-      x.cat = r.cat || 'other'; x.body = r.body || ''; x.due = r.due || null; x.doneAt = r.done_at || null;
+      x.cat = r.cat || 'other'; x.catName = r.cat_name ? String(r.cat_name) : ''; x.body = r.body || ''; x.due = r.due || null; x.doneAt = r.done_at || null;
       if (x.assignedTo !== (r.assigned_to || null)) { x.assignedTo = r.assigned_to || null; x.assignedName = ''; }
     });
   }
@@ -4698,12 +4903,21 @@
           });
       };
       return Promise.all([
-        sb.from('todo_items').select(TODO_COLS).eq('artist_id', artistId).order('created_at'),
-        invitesAsk()
+        todoRead(function (cols) { return sb.from('todo_items').select(cols).eq('artist_id', artistId).order('created_at'); }),
+        invitesAsk(),
+        todoCatKnown === false ? Promise.resolve({ data: [] })
+          : sb.from('todo_categories').select('name, created_at').eq('artist_id', artistId).order('created_at').order('id')
       ]).then(function (qs) {
         if (qs[0].error || qs[1].error) {
           if (tableMissing(qs[0].error) || tableMissing(qs[1].error)) { todoKnown = false; delete todoCache[artistId]; emit('tours'); }
           return null;
+        }
+        var held = todoCache[artistId] && todoCache[artistId].data && todoCache[artistId].data.cats;
+        var cats = held || [];
+        if (qs[2].error) { if (tableMissing(qs[2].error)) { todoCatKnown = false; cats = []; } }
+        else {
+          todoCatKnown = true;
+          cats = (qs[2].data || []).map(function (r) { return String(r.name || ''); }).filter(Boolean);
         }
         var ids = [];
         (qs[0].data || []).forEach(function (r) { if (r.assigned_to && ids.indexOf(r.assigned_to) < 0) ids.push(r.assigned_to); });
@@ -4711,16 +4925,22 @@
         return peopleNames(ids).then(function (pq) {
           var names = {};
           (pq.data || []).forEach(function (x) { names[x.user_id] = x.full_name || x.username || ''; });
-          return { can: true, names: names,
+          return { can: true, names: names, cats: cats,
             items: (qs[0].data || []).map(function (r) { return todoShape(r, names); }),
             invites: (qs[1].data || []).map(function (r) { return { userId: r.user_id, name: names[r.user_id] || '', role: String(r.role || ''), invitedBy: r.invited_by, at: r.at }; }) };
         });
       });
     }).then(function (data) {
-      if (data) todoCache[artistId] = { data: data, at: Date.now(), stale: gen !== (todoGen[artistId] || 0) };
       if (todoAsk[artistId] === p) delete todoAsk[artistId];
-      if (data) emit('tours');
-    }, function () { if (todoAsk[artistId] === p) delete todoAsk[artistId]; });
+      if (data) {
+        todoCache[artistId] = { data: data, at: Date.now(), stale: gen !== (todoGen[artistId] || 0) };
+        delete todoFailed[artistId];
+        emit('tours');
+      } else todoMissed(artistId);
+    }, function () {
+      if (todoAsk[artistId] === p) delete todoAsk[artistId];
+      todoMissed(artistId);
+    });
     p.gen = gen;
     todoAsk[artistId] = p;
     return p;
@@ -4728,7 +4948,7 @@
   function loadMyTodos() {
     var gen = myTodoGen, ask = myTodoAsk;
     if (ask && ask.gen === gen) return ask;
-    var p = sb.from('todo_items').select(TODO_COLS).order('created_at').then(function (q) {
+    var p = todoRead(function (cols) { return sb.from('todo_items').select(cols).order('created_at'); }).then(function (q) {
       if (q.error) {
         if (tableMissing(q.error)) { todoKnown = false; myTodoCache = null; emit('tours'); }
         return null;
