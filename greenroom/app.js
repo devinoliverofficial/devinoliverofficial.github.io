@@ -78,9 +78,14 @@
   function dayMD(s) { var d = G.parseDay(s); return d ? F.md.format(d) : String(s || ''); }
   function plural(n, w) { return n + ' ' + w + (n === 1 ? '' : 's'); }
   function fmtInput(n) {
-    return n ? (Math.round(n * 100) / 100).toLocaleString('en-US', { maximumFractionDigits: 2 }) : '';
+    if (!n) return '';
+    var c = Math.round(G.cents(n) * 100);
+    return (c / 100).toLocaleString('en-US', c % 100 ? { minimumFractionDigits: 2, maximumFractionDigits: 2 } : { maximumFractionDigits: 0 });
   }
   var money = G.money;
+  function nAttr() {
+    return '--n:' + Array.prototype.reduce.call(arguments, function (n, t) { return Math.max(n, String(t == null ? '' : t).length); }, 1);
+  }
   function getTour(id) { return (id && (S.tours.get(id) || S.pending[id])) || null; }
   function h(tag, props) {
     var el = document.createElement(tag);
@@ -197,15 +202,27 @@
     var clampV = function (v) { return o.pct ? Math.min(v, 100) : v; };
     var keep = !!o.keepBlank, none = function (t) { return !/[0-9]/.test(String(t)); };
     var shown = function (v) { return keep && G.num(v) === 0 ? '0' : fmtInput(v); };
+    var typed = function (t) { return o.pct ? G.num(t) : G.cents(t); };
+    var fit = function () {
+      if (!input.isConnected || typeof getComputedStyle !== 'function' || document.activeElement === input) return;
+      if (input.style.fontSize) input.style.fontSize = '';
+      if (!(input.scrollWidth > input.clientWidth)) return;
+      var fs = parseFloat(getComputedStyle(input).fontSize) || 17;
+      input.style.fontSize = Math.max(9, Math.floor(fs * input.clientWidth / input.scrollWidth * 2) / 2) + 'px';
+    };
     var input = h('input', {
       id: o.id, 'data-k': o.key || o.id, type: 'text', inputmode: 'decimal', autocomplete: 'off',
       enterkeyhint: o.last ? 'done' : 'next', 'aria-label': o.label,
       placeholder: keep ? '' : o.placeholder || '0', value: keep ? (o.value == null ? '' : shown(o.value)) : o.value ? fmtInput(o.value) : '',
       oninput: function (e) {
         if (keep && e.target.value.indexOf('-') >= 0) e.target.value = e.target.value.replace(/-/g, '');
-        o.onValue(keep && none(e.target.value) ? null : clampV(G.num(e.target.value)));
+        o.onValue(keep && none(e.target.value) ? null : clampV(typed(e.target.value)));
       },
-      onblur: function (e) { e.target.value = keep && none(e.target.value) ? '' : shown(clampV(G.num(e.target.value))); },
+      onfocus: function () { input.style.fontSize = ''; },
+      onblur: function (e) {
+        e.target.value = keep && none(e.target.value) ? '' : shown(clampV(typed(e.target.value)));
+        fit();
+      },
       onkeydown: function (e) {
         if (e.key !== 'Enter') return;
         e.preventDefault();
@@ -213,6 +230,7 @@
         if (nx) nx.focus(); else advance(e.target);
       }
     });
+    requestAnimationFrame(fit);
     return h('div', { class: 'money-in' + (o.big ? ' big' : '') + (o.slim ? ' slim' : '') },
       o.pct ? null : h('span', { class: 'cur', 'aria-hidden': 'true' }, '$'),
       input,
@@ -500,7 +518,8 @@
         if (G.isObj(v) && v.kind === 'seen') { if (G.num(v.at) >= seenShape(seen[d.id]).at) seen[d.id] = seenShape(v); return; }
         if (G.isObj(v) && (G.isObj(v.cats) || v.kind === 'crew' || v.kind === 'artistLogo' || v.kind === 'artist' || v.kind === 'profile' ||
           v.kind === 'crewClues' || (HOME_KIND[v.kind] === 1 && String(d.id).indexOf(v.kind + ':') === 0) ||
-          (v.kind === 'offcard' && String(d.id).indexOf('offcard:') === 0))) m[d.id] = v;
+          (v.kind === 'offcard' && String(d.id).indexOf('offcard:') === 0) ||
+          (v.kind === 'dsTemplates' && d.id === 'dsTemplates'))) m[d.id] = v;
       });
       Object.keys(homeFlight).forEach(function (k) { var r = homeFlight[k].rec; if (r) m[k] = r; else delete m[k]; });
       S.labels = m;
@@ -1064,7 +1083,7 @@
     return act;
   }
   function cfCls(main) { return ' cf-btn ' + (main ? 'cf-main' : 'cf-alt'); }
-  function bookPlanned(c) { return !!G.spentOf && G.round(c.out) > G.round(G.spentOf(c)); }
+  function bookPlanned(c) { return !!G.spentOf && G.cents(c.out) > G.cents(G.spentOf(c)); }
   function heroCaption(c, book, studio) {
     if (!book) return studio && G.stateOf(c) === 'idle' ? 'Add what the ' + (studio === 'P&L' ? 'P&L' : 'studio time') + ' costs to start' : G.caption(c);
     if (G.stateOf(c) === 'idle') return 'Nothing in or out yet';
@@ -1076,7 +1095,7 @@
     return bookPlanned(c) ? 'Money in against spent, owed and planned' : 'Money in against spent and owed';
   }
   function heroNet(c, book) {
-    return book && !bookPlanned(c) ? Math.round(G.num(c.income)) - Math.round(G.num(c.out)) : c.net;
+    return book && !bookPlanned(c) ? G.cents(G.cents(c.income) - G.cents(c.out)) : c.net;
   }
   function heroState(c, book) {
     var st = G.stateOf(c);
@@ -1287,12 +1306,12 @@
     var ahead = { spent: G.num(y.after.spent), income: G.num(y.after.income) };
     y.months.forEach(function (m) { if (m.future) { ahead.spent += G.num(m.spent); ahead.income += G.num(m.income); } });
     var part = function (p, tail) {
-      var s = G.round(G.num(p.spent)), i = G.round(G.num(p.income));
+      var s = G.cents(p.spent), i = G.cents(p.income);
       if (!s && !i) return null;
       return [s ? money(s) + ' spent' : null, i ? money(i) + ' in' : null].filter(Boolean).join(' and ') + ' ' + tail;
     };
     var parts = [part(y.undated, 'with no date'), part(y.before, 'before ' + y.year), part(ahead, 'dated in months to come')];
-    var plan = c && bookPlanned(c) ? G.round(G.num(c.out) - G.spentOf(c)) : 0;
+    var plan = c && bookPlanned(c) ? G.cents(G.num(c.out) - G.spentOf(c)) : 0;
     if (plan > 0) parts.push(money(plan) + ' planned and not spent yet');
     parts = parts.filter(Boolean);
     return parts.length ? 'Not on the bars: ' + parts.join('; ') + '.' : '';
@@ -1424,6 +1443,19 @@
     pickMonth(wrap, wrap.__pick == null ? -1 : wrap.__pick);
     if (wrap.__drawn) wrap.__drawn(wrap);
   }
+  function noteFit(el, tries) {
+    var list = (tries || []).filter(function (t, i, a) { return !!t && a.indexOf(t) === i; });
+    if (!list.length) { el.textContent = ''; return ''; }
+    for (var i = 0; i < list.length; i++) {
+      el.textContent = list[i];
+      if (i === list.length - 1 || !(el.scrollWidth > el.clientWidth)) return list[i];
+    }
+    return list[list.length - 1];
+  }
+  function nightTries(label) {
+    var said = String(label || ''), bits = said.split(' \u00b7 '), city = bits[0].split(',')[0].trim();
+    return [said, [city].concat(bits.slice(1)).join(' \u00b7 '), city];
+  }
   function pickMonth(wrap, i) {
     var d = wrap.__months, g = wrap.__mgeo;
     if (!d || !g) return;
@@ -1437,13 +1469,15 @@
     });
     var hero = wrap.closest('.hero'), note = wrap.__note || (hero ? $('#hero-note', hero) : null);
     if (!note) return;
-    if (!on) { wrap.__said = -1; note.textContent = d.rest || ''; note.removeAttribute('title'); return; }
+    if (!on) { wrap.__said = -1; if (hero) note.classList.remove('tight'); note.textContent = d.rest || ''; note.removeAttribute('title'); return; }
     if (wrap.__said === i) return;
     wrap.__said = i;
     var say = d.words || monthWords;
     var full = say(d.months[i]);
+    if (hero) note.classList.remove('tight');
     note.textContent = full;
     if (note.scrollWidth > note.clientWidth + 1) note.textContent = say(d.months[i], true);
+    if (hero && note.scrollWidth > note.clientWidth + 1) note.classList.add('tight');
     note.setAttribute('title', full);
   }
   function wireMonths(wrap) {
@@ -1516,7 +1550,7 @@
     if (monthWrap) drawMonths(monthWrap);
     setupMinibar(id, c, net, st);
     var wasState = S.lastState[id];
-    if (!hero.__book && prev !== undefined && prev < 0 && G.round(c.net) >= 0 && wasState !== 'green') {
+    if (!hero.__book && prev !== undefined && G.cents(prev) < 0 && G.cents(c.net) >= 0 && wasState !== 'green') {
       confetti();
       if (!reduced()) {
         hero.classList.remove('celebrate');
@@ -1556,6 +1590,7 @@
     var offset = chars.length - prev.length;
     host.replaceChildren();
     host.setAttribute('aria-label', text);
+    host.style.setProperty('--odo-n', String(chars.length));
     var targets = [];
     var digitIndex = 0;
     chars.forEach(function (ch, i) {
@@ -1659,7 +1694,7 @@
         geo.pill.style.left = (px / geo.W * 100) + '%';
       }
       var noteEl = $('#hero-note', hero);
-      if (noteEl) noteEl.textContent = nightLabel(p.date, night);
+      if (noteEl) noteFit(noteEl, nightTries(nightLabel(p.date, night)));
       if (geo.pins) {
         Array.prototype.forEach.call(geo.pins.children, function (pin) {
           pin.classList.toggle('on', Number(pin.getAttribute('data-i')) === i);
@@ -1939,6 +1974,12 @@
       sendNotify(id, 'alarms', {});
     }
     return ok;
+  }
+  function pnlRowSlide(e, row) {
+    if (!G.pnlRowDeleteOk(e[1], { canEdit: canEditTour(e[0]), mayDelete: mayDeleteTour(e[0]) })) return row;
+    return swipeRow(row, [h('button', { class: 'sw-undo', type: 'button', 'aria-label': 'Delete ' + tourNameOf(e[1]), onclick: function () {
+      confirmDeleteTour(e[0], function () { render(true); });
+    } }, icon('trash', 16), 'Delete')], { noTapOpen: true, tapOnlyCloses: true });
   }
   function mayDeleteTour(id) { return createdTour(id) || S.mode === 'local'; }
   async function restoreTour(id) {
@@ -8786,6 +8827,44 @@
     pnlCatDelGoing: function (i, n) { return 'Sending back ' + i + ' of ' + n; },
     pnlCatDelSaving: 'Deleting…',
     pnlCatDelStopped: function (sent) { return sent ? sent + ' went back to New charges. The rest stayed. Try Delete again.' : 'Nothing was deleted. Try Delete again.'; },
+    catDelLines: function (n, s) {
+      n = n && typeof n === 'object' ? n : {};
+      s = s && typeof s === 'object' ? s : {};
+      var say = function (k, v, one, many) {
+        return typeof k === 'number' && k > 0 ? (k === 1 ? one : many.replace('#', String(k))).replace('@', ' (' + cashMoney(v) + ')') : '';
+      };
+      return [say(n.hand, s.hand, '1 logged by hand@ will be deleted.', '# logged by hand@ will be deleted.'),
+        typeof n.cash === 'number' && n.cash > 0 ? (n.cash === 1 ? '1' : String(n.cash)) + ' from the merch cash log (' + cashMoney(s.cash) + ') will be deleted: ' +
+          cashMoney(s.cash) + ' goes back to cash still to account for.' : '',
+        say(n.cards, s.cards, '1 from your cards@ goes back to New charges, to be filed again.', '# from your cards@ go back to New charges, to be filed again.'),
+        say(n.whole, s.whole, '1 split with another category@ goes back to New charges whole.', '# split with another category@ go back to New charges whole.'),
+        n.part > 0 ? (n.part === 1 ? '1 logged by hand and split with another category keeps only its other part: '
+          : n.part + ' logged by hand and split with another category keep only their other part: ') + cashMoney(s.part) + ' comes off.' : '',
+        say(n.cardParts, s.cardParts, 'Its part of a card balance@ goes back to that card.', 'Its parts of # card balances@ go back to those cards.'),
+        n.projection > 0.004 ? 'Its projection of ' + cashMoney(n.projection) + ' is cleared.' : '',
+        say(n.away, s.away, '1 dated during a tour@ stays: it is that tour’s, under During a tour.', '# dated during a tour@ stay: they are that tour’s, under During a tour.')].filter(Boolean);
+    },
+    catDelStays: function (st, done) {
+      st = st && typeof st === 'object' ? st : {};
+      done = Array.isArray(done) ? done : [];
+      var say = function (x, one, many) {
+        var k = x && typeof x.n === 'number' ? x.n : 0;
+        return k > 0 ? (k === 1 ? one : many.replace('#', String(k))).replace('@', ' (' + cashMoney(x.sum) + ')') : '';
+      };
+      var fin = done.length > 2 ? done[0] + ' and ' + (done.length - 1) + ' more are finished. Reopen them from their Summaries first.'
+        : done.length === 2 ? done[0] + ' and ' + done[1] + ' are finished. Reopen them from their Summaries first.'
+        : done.length === 1 ? done[0] + ' is finished. Reopen it from its Summary first.' : 'a tour they are on is finished.';
+      return [say(st.statements, '1 from a statement you brought in@ can’t go back to New charges.', '# from statements you brought in@ can’t go back to New charges.'),
+        say(st.firstFeed, '1 from your first card feed@ can’t go back to New charges.', '# from your first card feed@ can’t go back to New charges.'),
+        say(st.other, '1 other card charge@ can’t go back to New charges.', '# other card charges@ can’t go back to New charges.'),
+        say(st.finished, '1 from your cards@ can’t go back to New charges while ' + fin, '# from your cards@ can’t go back to New charges while ' + fin)].filter(Boolean);
+    },
+    catDelStaysWhy: function (name) { return 'Card charges are never deleted, so ' + name + ' can’t be deleted while it holds any.'; },
+    catDeleted: function (name, where, sent) {
+      return '“' + name + '” is deleted from ' + where + '. To bring it back, type its name under + New category when you log an expense.' +
+        (sent ? ' ' + (sent === 1 ? '1 card charge is' : sent + ' card charges are') + ' back in New charges.' : '');
+    },
+    catBack: function (name, where) { return '“' + name + '” is back on ' + where + '.'; },
     pnlPaid: 'Paid',
     pnlOwed: 'Not paid yet',
     pnlOwedAsk: 'Paid or not paid yet',
@@ -8873,6 +8952,9 @@
     pnlMovePnls: 'Move to P&Ls',
     pnlMovedTours: function (n) { return '“' + n + '” is under Tours now.'; },
     pnlMovedPnls: function (n) { return '“' + n + '” is under P&Ls now.'; },
+    pnlFor: 'Tab name',
+    pnlForPh: 'Personal, session work, side business',
+    pnlForHint: 'It gets its own tab beside your artists. Leave it blank for No artist.',
     allFailed: 'Couldn’t load every list. Check your signal and try again.',
     catNewKey: 'New',
     catNewLabel: 'Name a new category',
@@ -22291,12 +22373,19 @@
   var NO_ARTIST = 'No artist yet';
   function historyTree() {
     var by = {};
-    var art = function (y, name) {
+    var art = function (y, name, tab) {
       var s = by[y] || (by[y] = {}), k = name.toLowerCase();
-      return s[k] || (s[k] = { name: name, tours: [], past: [], off: false, pnls: [] });
+      var a = s[k] || (s[k] = { name: name, tours: [], past: [], off: false, pnls: [], tab: !!tab });
+      if (!tab) a.tab = false;
+      return a;
     };
     scopedTours().forEach(function (e) { var y = tourYear(e[1]); if (y) art(y, artistOf(e[1]) || NO_ARTIST).tours.push(e); });
-    pnlMoneyRows().forEach(function (e) { var y = G.pnlBookYear(e[1]); if (y) art(y, artistOf(e[1]) || NO_ARTIST).pnls.push(e); });
+    var pnls = pnlMoneyRows(), spell = {};
+    G.pnlForTabs(pnls).forEach(function (x) { spell[x.key] = x.name; });
+    pnls.forEach(function (e) {
+      var y = G.pnlBookYear(e[1]), f = G.pnlFor(e[1]).toLowerCase();
+      if (y) (artistOf(e[1]) ? art(y, artistOf(e[1])) : f ? art(y, spell[f], true) : art(y, NO_ARTIST)).pnls.push(e);
+    });
     myPastRows().forEach(function (x) { var y = pastYear(x); if (y) art(y, String(x.tour.artist || '').trim() || NO_ARTIST).past.push(x); });
     historyArtists().forEach(function (name) {
       var id = offTourOf(name), t = id ? getTour(id) : null;
@@ -22304,8 +22393,9 @@
     });
     return Object.keys(by).sort().reverse().map(function (y) {
       var list = Object.keys(by[y]).map(function (k) { return by[y][k]; });
-      list.sort(function (a, b) { return (a.name === NO_ARTIST) - (b.name === NO_ARTIST) || a.name.localeCompare(b.name); });
-      return { year: y, artists: list };
+      list.sort(function (a, b) { return (a.name === NO_ARTIST) - (b.name === NO_ARTIST) || (a.tab ? 1 : 0) - (b.tab ? 1 : 0) || a.name.localeCompare(b.name); });
+      var loose = list.filter(function (a) { return a.tab || a.name === NO_ARTIST; }).length;
+      return { year: y, artists: list, n: list.length - loose + (loose ? 1 : 0) };
     });
   }
   function showDocLine(t) {
@@ -22339,7 +22429,7 @@
       tree.length ? h('section', { class: 'mn-group' }, tree.map(function (y) {
         var yk = 'y' + y.year, yOpen = !!S.histOpen[yk];
         return [
-          menuRow('calendar', y.year, toggle(yk), plural(y.artists.length, 'artist'), { open: yOpen, cls: 'bh-year' }),
+          menuRow('calendar', y.year, toggle(yk), plural(y.n, 'artist'), { open: yOpen, cls: 'bh-year' }),
           !yOpen ? null : h('div', { class: 'mn-drop' }, y.artists.map(function (a) {
             var ak = yk + '|' + a.name.toLowerCase(), aOpen = !!S.histOpen[ak];
             var bits = [a.tours.length + a.past.length ? plural(a.tours.length + a.past.length, 'tour') : '', a.off ? 'Off Tour' : ''].filter(Boolean).join(' · ');
@@ -22372,7 +22462,7 @@
       var yOpen = st.year === y.year, yk = 'y' + y.year;
       return [
         menuRow('calendar', y.year, function () { st.year = yOpen ? '' : y.year; st.artist = ''; render(true); if (!yOpen) menuDropIn(yk); },
-          plural(y.artists.length, 'artist'), { open: yOpen, cls: 'bh-year' }),
+          plural(y.n, 'artist'), { open: yOpen, cls: 'bh-year' }),
         !yOpen ? null : h('div', { class: 'mn-drop', 'data-bh': yk }, y.artists.map(function (a) {
           var ak = a.name.toLowerCase(), aOpen = st.artist === ak;
           var bits = [a.tours.length + a.past.length ? plural(a.tours.length + a.past.length, 'tour') : '', a.pnls.length ? a.pnls.length + ' P&L' + (a.pnls.length === 1 ? '' : 's') : '',
@@ -22384,7 +22474,7 @@
                 return menuRow('tabmoney', tourNameOf(e[1]), open({ kind: 'tour', id: e[0] }), tourSpanLine(e[1]));
               }),
               a.past.map(function (x) { return menuRow('tabmoney', pastName(x), open({ kind: 'past', id: x.tourId }), pastLine(x)); }),
-              a.pnls.map(function (e) { return menuRow('tabmoney', tourNameOf(e[1]), open({ kind: 'pnl', id: e[0] }), pnlHistLine(e[1])); }),
+              a.pnls.map(function (e) { return pnlRowSlide(e, menuRow('tabmoney', tourNameOf(e[1]), open({ kind: 'pnl', id: e[0] }), pnlHistLine(e[1]))); }),
               a.off ? menuRow('tabcost', 'Off Tour', open({ kind: 'off', artist: a.name, year: y.year }),
                 y.year === thisYear ? 'So far this year' : 'The whole year') : null)
           ];
@@ -22501,8 +22591,8 @@
   function summaryBody(m, stem, door, after) {
     var over = null;
     if (m.cmp) { try { over = pnlPage(m, stem); } catch (e) { over = null; } }
-    var shown = m.stats.map(function (s) { return Math.round(G.num(s.v)); });
-    if (m.stats.length === 3) shown[2] = shown[0] - shown[1];
+    var shown = m.stats.map(function (s) { return G.cents(s.v); });
+    if (m.stats.length === 3) shown[2] = G.cents(shown[0] - shown[1]);
     return [
       h('header', { class: 'bh-head' },
         h('div', { class: 'bh-kicker' }, m.kicker),
@@ -22510,7 +22600,7 @@
         m.sub ? h('p', { class: 'bh-sub' }, m.sub) : null),
       h('div', { class: 'bh-stats' }, m.stats.map(function (s, i) {
         return h('div', { class: 'bh-stat' + (s.net ? ' net' + (shown[i] < 0 ? ' neg' : ' pos') : '') },
-          h('span', { class: 'bh-k' }, s.k), h('strong', { class: 'bh-v num' }, money(shown[i], !!s.net)));
+          h('span', { class: 'bh-k' }, s.k), h('strong', { class: 'bh-v num', style: nAttr(money(shown[i], !!s.net)) }, money(shown[i], !!s.net)));
       })),
       over || [
         h('div', { class: 'bh-dl' },
@@ -22530,7 +22620,7 @@
     var amts = sec.lines.map(function (l) { return G.num(l.amount); });
     var parts = !!sec.total && !(sec.more && sec.more.length) &&
       Math.abs(Math.round(amts.reduce(function (n, v) { return n + v; }, 0) * 100) - Math.round(G.num(sec.total.amount) * 100)) < 1;
-    var shown = parts ? G.footTo(amts, sec.total.amount, 1) : amts;
+    var shown = parts ? G.footTo(amts, sec.total.amount, 0.01) : amts;
     var lineRow = function (l, amt) {
       var label = h('div', { class: 'row-label' }, l.label, l.hint ? h('span', { class: 'hint' + (l.over ? ' over' : '') }, l.hint) : null);
       var amount = l.amount == null ? null : h('span', { class: 'amt num' }, l.say != null ? l.say : money(amt));
@@ -22610,6 +22700,7 @@
       nights: (Array.isArray(d.nights) ? d.nights : []).map(function (n) { return Object.assign({}, n); }),
       from: d.from === 'read' ? 'read' : 'typed', more: G.PNL_EXTRA.concat(G.PNL_MORE).some(function (l) { return has(l[0]); }), file: '', warn: [], gap: 0, was: row ? row.updated_at : null };
     if (book && !st.book) st.book = { name: String(book.name || ''), artist: String(book.artist || ''), from: G.parseDay(book.from) ? book.from : '', to: G.parseDay(book.to) ? book.to : '' };
+    if (book && book.id && !book.artist && st.book.pnlFor === undefined) st.book.pnlFor = String(book.pnlFor || '');
     var saved = !!row, title = book ? (book.id ? 'Change P&L' : WORDS.createPnl) : saved ? 'Change P&L' : 'Add P&L', sheetId = 0;
     var docNow = function () {
       return G.pnlClean({ shows: st.shows, days: st.days, people: st.people, slot: st.slot, vehicle: st.vehicle, income: st.income, lines: st.lines, other: st.other, nights: st.nights, from: st.from });
@@ -22620,7 +22711,8 @@
     var done = function () { if (sheet) sheet.leaving = null; closeSheet(); };
     var totals = {}, subs = {}, paint = function () {
       var doc = docNow(), t = G.pnlTotals(doc);
-      totals.inn.textContent = money(t.income); totals.out.textContent = money(t.out); totals.net.textContent = money(Math.round(t.income) - Math.round(t.out), true);
+      totals.inn.textContent = money(t.income); totals.out.textContent = money(t.out); totals.net.textContent = money(G.cents(G.cents(t.income) - G.cents(t.out)), true);
+      [totals.inn, totals.out, totals.net].forEach(function (el) { el.setAttribute('style', nAttr(el.textContent)); });
       if (totals.advance) totals.advance.hidden = doc.income.advance == null;
       Object.keys(subs).forEach(function (kind) {
         var x = subs[kind], n = G.pnlNightSum(doc, kind), box = doc.income[kind] != null ? doc.income[kind] : null;
@@ -22790,8 +22882,11 @@
       ? h('div', { class: 'row lf-row pnl-row' }, h('span', { class: 'lf-k' }, 'Artist'), h('span', { class: 'row-label' }, w.artist || NONE))
       : h('div', { class: 'row lf-row lf-chips pnl-row' }, h('span', { class: 'lf-k' }, 'Artist'),
           chipRow(myArtistNames().concat([NONE]), w.artist || NONE, function (v) { w.artist = v === NONE ? '' : v; if (onArtist) onArtist(w.artist); }));
+    var tab = book.id && !w.artist ? [rowField(WORDS.pnlFor, h('input', { class: 'input', type: 'text', maxlength: G.PNL_FOR_MAX, autocomplete: 'off',
+      placeholder: WORDS.pnlForPh, 'aria-label': WORDS.pnlFor, value: w.pnlFor || '', oninput: function (e) { w.pnlFor = e.target.value; } }), 'pnl-row pk-for-row'),
+      h('div', { class: 'pnl-sub pk-for-hint' }, h('span', { class: 'hint' }, WORDS.pnlForHint))] : null;
     return [h('h3', { class: 'mn-h mn-over' }, 'The P&L'),
-      h('div', { class: 'ledger lf-card pnl-card' }, rowField('Name', nameIn, 'pnl-row'), artistRow,
+      h('div', { class: 'ledger lf-card pnl-card' }, rowField('Name', nameIn, 'pnl-row'), artistRow, tab,
         rowField('First day', fromIn, 'pnl-row'), rowField('Last day', toIn, 'pnl-row'))];
   }
   function pnlBookPageId(artist) {
@@ -22809,7 +22904,7 @@
     if (id) {
       if (!G.isPnlDoc(t)) return;
       book = { id: id, back: back || null, name: String(t.name || ''), artist: artistOf(t), artistId: t.artistId || null,
-        from: t.pnlFrom || '', to: t.pnlTo || '', fixedArtist: true, pnl: t.pnl, was: JSON.parse(JSON.stringify(t)) };
+        from: t.pnlFrom || '', to: t.pnlTo || '', fixedArtist: true, pnl: t.pnl, pnlFor: G.pnlFor(t), was: JSON.parse(JSON.stringify(t)) };
     } else {
       var acting = actingAs() ? actingCard() : null, names = myArtistNames();
       var artist = acting && acting.name ? String(acting.name) : names.length === 1 ? names[0] : '';
@@ -22820,19 +22915,20 @@
   function pnlKindDraft(back) {
     var acting = actingAs() ? actingCard() : null, names = myArtistNames();
     var artist = acting && acting.name ? String(acting.name) : names.length === 1 ? names[0] : '';
-    return { type: '', name: '', artist: artist, fixedArtist: !!(acting && acting.name), from: '', to: '', dates: [], list: [], city: '', venue: '', group: '', back: back || null };
+    return { type: '', name: '', artist: artist, fixedArtist: !!(acting && acting.name), from: '', to: '', dates: [], list: [], city: '', venue: '', group: '', pnlFor: '',
+      back: back || null };
   }
   function pnlKindAnswers(w) {
     var row = w.type === 'tour' ? pnlAddingRow(w) : null, from = w.from, to = w.to;
     if (row && G.parseDay(from) && row.d < from) from = row.d;
     if (row && G.parseDay(to) && row.d > to) to = row.d;
     return { type: w.type, name: w.name, from: from, to: to, dates: w.dates, list: w.type === 'tour' ? (w.list || []).concat(row ? [row] : []) : [],
-      city: w.city, venue: w.venue, group: pnlGroupAnswer(w) };
+      city: w.city, venue: w.venue, group: pnlGroupAnswer(w), pnlFor: w.artist ? '' : String(w.pnlFor || '') };
   }
   function pnlGroupAnswer(w) {
     var typed = w.groupNaming ? G.pnlGroupName(w.groupTyped) : '';
     if (!typed) return G.pnlGroupName(w.group);
-    return pnlProjectGroups(w.artist).filter(function (x) { return x.toLowerCase() === typed.toLowerCase(); })[0] || typed;
+    return pnlProjectGroups(w.artist, w.pnlFor).filter(function (x) { return x.toLowerCase() === typed.toLowerCase(); })[0] || typed;
   }
   function pnlAddingRow(w) {
     var f = w && w.adding;
@@ -22842,7 +22938,10 @@
     var a = w.adding;
     return !!(w.type && (String(w.name || '').trim() || w.from || w.to || (w.dates || []).length || (w.list || []).length || String(w.city || '').trim() ||
       String(w.venue || '').trim() || (a && (String(a.c || '').trim() || String(a.v || '').trim())) || String(w.group || '').trim() ||
-      (w.groupNaming && String(w.groupTyped || '').trim())));
+      (w.groupNaming && String(w.groupTyped || '').trim()) || (!w.artist && String(w.pnlFor || '').trim())));
+  }
+  function pnlForTaken() {
+    return offPillNames().concat(scopedTours().concat(scopedStudios(), pnlMoneyRows()).map(function (e) { return artistOf(e[1]); })).filter(Boolean);
   }
   function openPnlCreate(back, keep) {
     var w = keep || pnlKindDraft(back), busy = false;
@@ -22859,7 +22958,8 @@
           h('div', { class: 'stack' }, h('button', { class: 'btn ghost block' + cfCls(false), type: 'button', onclick: function () { closeSheet(); } }, 'Cancel'))];
       }
       var save = h('button', { class: 'btn primary block' + cfCls(true) + ' pk-save', type: 'button', onclick: async function (e) {
-        var b = e.currentTarget, a = pnlKindAnswers(w), bad = G.pnlKindCheck(a);
+        var b = e.currentTarget, a = pnlKindAnswers(w), tab = w.artist ? '' : G.pnlForName(a.pnlFor);
+        var bad = G.pnlKindCheck(a) || (tab ? G.pnlForCheck(tab, myArtistNames(), false, pnlForTaken()) : '');
         if (bad) { toast(bad); return; }
         if (busy) return;
         var made = G.pnlKindDoc(Object.assign({}, a, { artist: w.artist, artistId: pnlBookPageId(w.artist) }));
@@ -22875,7 +22975,7 @@
         toast(WORDS.pnlSaved);
         var to = back;
         if (back && back.name === 'offtour' && back.view === 'pnl') {
-          to = Object.assign({}, back, { artist: String(w.artist || '').trim() });
+          to = Object.assign({}, back, { artist: String(w.artist || '').trim() || G.pnlFor(made) });
           if (to.artist) delete to.none; else to.none = true;
         }
         S.lastNet[id] = 0;
@@ -22923,10 +23023,27 @@
     var artistSees = h('div', { class: 'pnl-sub pk-who' }, WORDS.pnlArtistSees);
     artistSees.hidden = !w.artist;
     var groupRow = pnlGroupRow(w);
+    var tabIn = null, tabRow = null, tabHint = null;
+    if (!w.artist || !(o.fixed || w.fixedArtist)) {
+      tabIn = h('input', { class: 'input', type: 'text', maxlength: G.PNL_FOR_MAX, autocomplete: 'off', placeholder: WORDS.pnlForPh, 'aria-label': WORDS.pnlFor,
+        value: w.pnlFor || '', readonly: o.done ? true : null, onclick: o.done ? function () { toast(WORDS.pnlGroupDone(w.name, 0), 5200); } : null,
+        oninput: function (e) { w.pnlFor = e.target.value; groupRow.follow(); } });
+      tabRow = rowField(WORDS.pnlFor, tabIn, 'pnl-row pk-for-row');
+      tabHint = h('div', { class: 'pnl-sub pk-for-hint' }, h('span', { class: 'hint' }, WORDS.pnlForHint));
+      tabRow.hidden = !!w.artist;
+      tabHint.hidden = !!w.artist || !!o.done;
+    }
     var artistRow = o.fixed || w.fixedArtist
       ? h('div', { class: 'row lf-row pnl-row' }, h('span', { class: 'lf-k' }, 'Artist'), h('span', { class: 'row-label' }, w.artist || NONE))
       : h('div', { class: 'row lf-row lf-chips pnl-row' }, h('span', { class: 'lf-k' }, 'Artist'),
-          chipRow(myArtistNames().concat([NONE]), w.artist || NONE, function (v) { w.artist = v === NONE ? '' : v; artistSees.hidden = !w.artist; groupRow.redraw(); }));
+          chipRow(myArtistNames().concat([NONE]), w.artist || NONE, function (v) {
+            w.artist = v === NONE ? '' : v; artistSees.hidden = !w.artist;
+            if (tabRow) {
+              tabRow.hidden = tabHint.hidden = !!w.artist;
+              if (w.artist) { w.pnlFor = ''; tabIn.value = ''; }
+            }
+            groupRow.redraw();
+          }));
     var days;
     if (o.done) days = null;
     else if (type === 'show') {
@@ -22950,14 +23067,15 @@
     var nameRow = o.done ? h('div', { class: 'row lf-row pnl-row' }, h('span', { class: 'lf-k' }, 'Name'), h('span', { class: 'row-label' }, w.name))
       : rowField('Name', nameIn, 'pnl-row');
     return [h('h3', { class: 'mn-h mn-over' }, 'The P&L'),
-      h('div', { class: 'ledger lf-card pnl-card' }, forRow, nameRow, artistRow, artistSees, groupRow, days),
+      h('div', { class: 'ledger lf-card pnl-card' }, forRow, nameRow, artistRow, artistSees, tabRow, tabHint, groupRow, days),
       flyer,
       type === 'tour' && !o.done ? pnlKindShows(w, draw) : null];
   }
   function pnlGroupRow(w) {
-    var host = h('div', { class: 'row lf-row lf-chips pnl-row pk-grp-row' });
+    var host = h('div', { class: 'row lf-row lf-chips pnl-row pk-grp-row' }), shown = '';
     var draw = function () {
-      var kids = [h('span', { class: 'lf-k' }, WORDS.pnlGroup)], have = pnlProjectGroups(w.artist), now = G.pnlGroupName(w.group);
+      var kids = [h('span', { class: 'lf-k' }, WORDS.pnlGroup)], have = pnlProjectGroups(w.artist, w.pnlFor), now = G.pnlGroupName(w.group);
+      shown = have.join('\n');
       if (w.groupNaming) {
         var inp = h('input', { class: 'input', type: 'text', maxlength: G.PNL_GROUP_MAX, autocomplete: 'off', enterkeyhint: 'done', value: w.groupTyped || '',
           placeholder: WORDS.pnlGroupName, 'aria-label': 'New group name', oninput: function (e) { w.groupTyped = e.target.value; },
@@ -22982,12 +23100,15 @@
       fillEl(host, kids);
     };
     host.redraw = draw;
+    host.follow = function () { if (!w.groupNaming && pnlProjectGroups(w.artist, w.pnlFor).join('\n') !== shown) draw(); };
     draw();
     return host;
   }
-  function pnlProjectGroups(artist) {
-    var key = String(artist || '').trim().toLowerCase();
-    return G.pnlGroupsOf(pnlMoneyRows().filter(function (e) { return G.isPnlBook(e[1]) && artistOf(e[1]).toLowerCase() === key; })).map(function (g) { return g.name; });
+  function pnlProjectGroups(artist, tab) {
+    var key = String(artist || '').trim().toLowerCase(), named = key ? '' : G.pnlForName(tab).toLowerCase();
+    return G.pnlGroupsOf(pnlMoneyRows().filter(function (e) {
+      return G.isPnlBook(e[1]) && artistOf(e[1]).toLowerCase() === key && (!!key || G.pnlFor(e[1]).toLowerCase() === named);
+    })).map(function (g) { return g.name; });
   }
   function pnlDatesWords(dates) {
     var d = G.pnlDatesClean(dates), out = '';
@@ -23177,7 +23298,8 @@
     if (done && !pnlEditOk(id)) return;
     var shows = G.pnlBookShows(t), type = G.pnlType(t), place = G.pnlShowPlace(t) || {};
     var w = keep || { type: type, name: String(t.name || ''), artist: artistOf(t), fixedArtist: true, from: G.parseDay(t.pnlFrom) ? t.pnlFrom : '', to: G.parseDay(t.pnlTo) ? t.pnlTo : '',
-      dates: G.pnlBookDates(t), list: type === 'tour' ? shows : [], city: place.c || '', venue: place.v || '', group: G.pnlGroup(t), was: JSON.parse(JSON.stringify(t)) };
+      dates: G.pnlBookDates(t), list: type === 'tour' ? shows : [], city: place.c || '', venue: place.v || '', group: G.pnlGroup(t), pnlFor: G.pnlFor(t),
+      was: JSON.parse(JSON.stringify(t)) };
     var again = function () { openPnlKindEdit(id, w); }, busy = false;
     var host = h('div', { class: 'pk-body' });
     var draw = function () { host.replaceChildren.apply(host, flatPk(body())); };
@@ -23186,8 +23308,12 @@
         var a = pnlKindAnswers(w), bad = done ? '' : G.pnlKindCheck(a);
         if (moved !== undefined) a.onTours = moved;
         if (bad) { toast(bad); return; }
-        if (busy) return;
         var was = w.was || getTour(id);
+        var tabCh = !w.artist && G.pnlForName(a.pnlFor) !== G.pnlFor(was);
+        if (tabCh && done) { toast(WORDS.pnlGroupDone(tourNameOf(getTour(id) || was), 0), 5200); return; }
+        var tabBad = tabCh ? G.pnlForCheck(a.pnlFor, myArtistNames(), true, pnlForTaken()) : '';
+        if (tabBad) { toast(tabBad); return; }
+        if (busy) return;
         var keepLog = S.mode === 'db' && !createdTour(id);
         var patch = done ? G.pnlPlacePatch(was, a) : G.pnlKindEditPatch(was, a, keepLog);
         if (!patch) { toast('Couldn’t save. Try again.'); return; }
@@ -23204,7 +23330,7 @@
         busy = false;
         if (!ok) { b.disabled = false; return; }
         var got = getTour(id);
-        if (G.tourFinished(got) && !G.pnlPlaceLanded(got, patch)) { b.disabled = false; toast(WORDS.pnlGroupDone(tourNameOf(got), 0), 5200); return; }
+        if (G.tourFinished(got) && (!G.pnlPlaceLanded(got, patch) || !G.pnlForLanded(got, patch))) { b.disabled = false; toast(WORDS.pnlGroupDone(tourNameOf(got), 0), 5200); return; }
         if (sheet) sheet.leaving = null;
         closeSheet();
         var name = G.pnlWord(a.name, G.PNL_BOOK_NAME_MAX) || tourNameOf(getTour(id) || {});
@@ -23212,6 +23338,12 @@
         var r = S.route, ls = r && r.name === 'tour' && r.id === id && G.isObj(r.list) ? r.list : null;
         if (moved !== undefined && ls && ls.to && ls.to.name === 'offtour' && (ls.to.view === 'tours' || ls.to.view === 'pnl')) {
           S.route = Object.assign({}, r, { list: Object.assign({}, ls, { to: Object.assign({}, ls.to, { view: moved ? 'tours' : 'pnl' }), label: moved ? 'Tours' : WORDS.pnlBack }) });
+        }
+        r = S.route; ls = r && r.name === 'tour' && r.id === id && G.isObj(r.list) ? r.list : null;
+        if ('pnlFor' in patch && ls && ls.to && ls.to.name === 'offtour' && (ls.to.view === 'tours' || ls.to.view === 'pnl')) {
+          var tabTo = Object.assign({}, ls.to, { artist: G.pnlFor(got) });
+          if (tabTo.artist) delete tabTo.none; else tabTo.none = true;
+          S.route = Object.assign({}, r, { list: Object.assign({}, ls, { to: tabTo }) });
         }
         if (patch.cardLog && pnlCardsOn() && B && typeof B.feedCall === 'function') Promise.resolve().then(function () { return B.feedCall('setup', { rescan: true }); }).catch(function () {});
         render(true);
@@ -23225,8 +23357,9 @@
         pnlKindFields(w, draw, again, { fixed: true, done: done }),
         h('div', { class: 'stack' }, save, move,
           !done && mayDeleteTour(id) ? h('button', { class: 'btn danger block', type: 'button', onclick: function () {
-            var home = offRoute(artist, onTours ? 'tours' : 'pnl', onTours ? offFrame().host : null);
-            if (!artist) home.none = true;
+            var tab = artist || G.pnlFor(getTour(id) || t);
+            var home = offRoute(tab, onTours ? 'tours' : 'pnl', onTours ? offFrame().host : null);
+            if (!tab) home.none = true;
             closeSheet(true);
             confirmDeleteTour(id, function () { go(home); });
           } }, WORDS.deletePnl) : null,
@@ -23238,7 +23371,8 @@
       return [h('h2', { class: 'sh-title' }, 'Change P&L'), host];
     }, { label: 'Change P&L', leaving: function () {
       var was = w.was || getTour(id), a = pnlKindAnswers(w), ch = done ? G.pnlPlacePatch(was, a) : G.pnlKindEditPatch(was, a, true);
-      if (ch === null ? !G.pnlKindEdited(was, Object.assign({}, a, { adding: w.adding })) : !Object.keys(ch).length) return false;
+      var tabCh = !w.artist && G.pnlForName(a.pnlFor) !== G.pnlFor(was);
+      if (!tabCh && (ch === null ? !G.pnlKindEdited(was, Object.assign({}, a, { adding: w.adding })) : !Object.keys(ch).length)) return false;
       var gone = false;
       confirmSheet({ title: 'Close without saving?', body: 'What you changed here will be lost.', action: 'Close without saving', cancel: 'Keep it open', danger: true,
         onClose: function () { if (!gone) sheetBack(again); },
@@ -23344,7 +23478,15 @@
     setTimeout(function () { try { nameIn.focus({ preventScroll: true }); nameIn.select(); } catch (e) {   } }, 60);
   }
   function pnlCatDeleteAsk(id, key, back) {
-    var t = getTour(id), r = G.pnlCatDeleteAll(t, key), busy = false, stopped = false, panelNow = null;
+    var pnl = G.isPnlBook(getTour(id));
+    var book = function () { return pnl ? getTour(id) : sheetBook(id); };
+    var all = function (tt) {
+      if (pnl) return G.pnlCatDeleteAll(tt, key);
+      var sp = sheetSplit(id), books = [];
+      S.tours.forEach(function (d, k) { books.push([k, d]); });
+      return G.catDeleteAll(tt, key, { during: sp ? sp.during : null, id: id, books: books });
+    };
+    var t = book(), r = all(t), busy = false, stopped = false, panelNow = null;
     var sentAll = {};
     var way = S.unfiling || (S.unfiling = {}), runs = S.pnlDelRun || (S.pnlDelRun = {}), rk = id + ':' + key, me = {};
     var gone0 = S.unfiled || (S.unfiled = {});
@@ -23355,7 +23497,7 @@
     var up = function () { return !!sheet && !!panelNow && sheet.panel === panelNow; };
     var after = function () { if (back) back(); else closeSheet(); };
     if (!r) { toast('That category isn’t here anymore.'); return; }
-    if (r.empty) {
+    if (pnl && r.empty) {
       api.update(id, r.patch).then(function (ok) {
         if (!ok) return;
         delete S.drafts['exp:' + id];
@@ -23366,17 +23508,18 @@
       return;
     }
     var view = function () {
-      var base = getTour(id) || t, gone = {};
+      var base = book() || t, gone = {};
       Object.keys(sentAll).forEach(function (k) { gone[k] = null; });
-      return G.pnlCatDeleteAll(Object.keys(gone).length ? G.pnlMerge(base, { charges: gone }) : base, key) || r;
+      return all(Object.keys(gone).length ? G.pnlMerge(base, { charges: gone }) : base) || r;
     };
     var go = async function (btn) {
       if (busy) return;
-      var r2 = G.pnlCatDeleteAll(getTour(id) || t, key);
+      var r2 = all(book() || t);
       if (!r2) { closeSheet(); toast('That category isn’t here anymore.'); render(true); return; }
+      if (r2.blocked) { ask(); return; }
       busy = true; stopped = false; runs[rk] = me;
       btn.disabled = true;
-      var copy = getTour(id) || t, sigs = {};
+      var copy = book() || t, sigs = {};
       Object.keys(gone0).forEach(function (wk) {
         if (wk.indexOf(id + ':') !== 0) return;
         var cid = wk.slice(id.length + 1), rec = gone0[wk], now0 = filing(copy, cid);
@@ -23387,7 +23530,7 @@
       todo.forEach(function (cid) { sigs[cid] = filing(copy, cid); });
       var halt = function () {
         busy = false;
-        if (stopped && (runs[rk] !== me || !G.pnlCatDeleteAll(getTour(id) || t, key))) { render(true); return; }
+        if (stopped && (runs[rk] !== me || !all(book() || t))) { render(true); return; }
         toastAfter(WORDS.pnlCatDelStopped(sent));
         render(true);
         if (!stopped && up()) ask();
@@ -23404,7 +23547,7 @@
         sent += 1;
         if (stopped) { halt(); return; }
       }
-      var now = getTour(id) || t, tags = {};
+      var now = book() || t, tags = {};
       Object.keys(sentAll).forEach(function (cid) { if (G.pnlBudTagKept(now, 'c:' + cid)) tags['c:' + cid] = null; });
       var patch = Object.keys(tags).length ? G.pnlMerge(r2.patch, { pnlBuds: { tags: tags } }) : r2.patch;
       btn.textContent = WORDS.pnlCatDelSaving;
@@ -23413,20 +23556,24 @@
       if (!ok) { if (sent) toastAfter(WORDS.pnlCatDelStopped(sent)); render(true); if (!stopped && up()) ask(); return; }
       Object.keys(sentAll).forEach(function (cid) { delete gone0[id + ':' + cid]; });
       delete S.drafts['exp:' + id];
-      toast(WORDS.pnlCatDeleted(r2.label, sent));
+      if (pnl) toast(WORDS.pnlCatDeleted(r2.label, sent));
+      else toast(WORDS.catDeleted(r2.label, catWhere(getTour(id)), sent), 5200);
       render(true);
       if (!stopped && up()) after();
     };
     var ask = function () {
-      var v = view(), n = v.counts, logged = n.hand + n.part + n.cards + n.whole + n.statements + n.owed > 0;
-      var canCards = !v.cards.length || (S.mode === 'db' && bookLead(id) && serverLead(id));
+      var v = view(), n = v.counts, logged = n.hand + n.part + n.cards + n.whole + n.statements + n.owed + (n.cash || 0) > 0 || !!v.blocked;
+      var stuck = !pnl && !!v.blocked;
+      var canCards = !stuck && (!v.cards.length || (S.mode === 'db' && bookLead(id) && serverLead(id)));
+      var lines = stuck ? WORDS.catDelStays(v.stays, (v.stays.finished.books || []).map(function (b) { return '“' + tourNameOf(getTour(b) || {}) + '”'; }))
+        .concat([WORDS.catDelStaysWhy(v.label)]) : pnl ? WORDS.pnlCatDelLines(n) : WORDS.catDelLines(n, v.sums);
       openSheet(function (panel) {
         panelNow = panel;
         return [
           h('h2', { class: 'sh-title' }, WORDS.pnlCatDelTitle(v.label)),
           logged ? h('p', { class: 'sh-sub' }, WORDS.pnlCatDelLogged(v.label)) : null,
-          WORDS.pnlCatDelLines(n).map(function (w) { return h('p', { class: 'note' }, w); }),
-          canCards ? null : h('p', { class: 'note' }, WORDS.pnlCatDelCardsWho),
+          lines.map(function (w) { return h('p', { class: 'note' }, w); }),
+          canCards || stuck ? null : h('p', { class: 'note' }, WORDS.pnlCatDelCardsWho),
           h('div', { class: 'stack' },
             canCards ? h('button', { class: 'btn block danger-solid', type: 'button', onclick: function (e) { go(e.currentTarget); } }, 'Delete') : null,
             h('button', { class: 'btn ghost block' + cfCls(false), type: 'button', autofocus: true, onclick: after }, 'Cancel'))
@@ -23435,6 +23582,7 @@
     };
     ask();
   }
+  function catWhere(t) { return isOffTour(t) ? 'Off Tour' : 'this ' + tourWord(t); }
   function openPnlCats(id, o) {
     var st = { adding: !!(o && o.adding), name: '', people: false, busy: false };
     var again = function () { openPnlCats(id, { adding: st.adding }); };
@@ -23574,9 +23722,8 @@
       };
       var owedAll = [];
       b.groups.forEach(function (g) { (g.owed || []).forEach(function (x) { owedAll.push({ x: x, label: g.label }); }); });
-      var owedShown = G.footTo(owedAll.map(function (r) { return r.x.amount; }), b.owed, 1);
-      var owedRow = function (r, i) {
-        var inner = [h('div', { class: 'row-label' }, r.x.name, h('span', { class: 'hint' }, r.label + ' \u00b7 ' + WORDS.pnlOwed)), h('span', { class: 'amt num' }, money(owedShown[i]))];
+      var owedRow = function (r) {
+        var inner = [h('div', { class: 'row-label' }, r.x.name, h('span', { class: 'hint' }, r.label + ' \u00b7 ' + WORDS.pnlOwed)), h('span', { class: 'amt num' }, money(r.x.amount))];
         return edit ? h('button', { class: 'row rowbtn pk-bud-entry', type: 'button', onclick: function () { openPnlOwed(id, r.x.id, here, null, { inBud: true }); } }, inner, icon('chevron', 18))
           : h('div', { class: 'row pk-bud-entry' }, inner, chevRoom());
       };
@@ -24392,7 +24539,7 @@
       h('h3', { class: 'oi-head' }, WORDS.pnlAdvanceHead),
       a.list.length ? [h('div', { class: 'ledger oi-list' }, a.list.map(rowOf)),
         h('p', { class: 'pk-adv-sum num' + (a.over > 0 ? ' neg' : ''), role: 'status' }, G.pnlAdvanceWords(a)),
-        G.round(a.out) > G.round(G.spentOf(c)) ? h('p', { class: 'note pk-adv-plan' }, WORDS.pnlAdvancePlanned(money(G.spentOf(c)))) : null]
+        G.cents(a.out) > G.cents(G.spentOf(c)) ? h('p', { class: 'note pk-adv-plan' }, WORDS.pnlAdvancePlanned(money(G.spentOf(c)))) : null]
         : h('p', { class: 'note' }, edit ? WORDS.pnlAdvanceNone : WORDS.pnlAdvanceNoneRead),
       edit ? h('button', { class: 'btn primary block' + cfCls(true) + ' pk-adv-add', type: 'button', onclick: function () { openPnlAdvance(id, null); } },
         icon('plus', 18), a.list.length ? WORDS.pnlAdvanceMore : WORDS.pnlAdvanceAdd) : null);
@@ -24458,8 +24605,10 @@
       go(pnlBookRoute(id, back));
       return true;
     }
-    var patch = G.pnlBookPatch(book.was, { name: w.name, from: w.from, to: w.to, pnl: doc });
+    var patch = G.pnlBookPatch(book.was, { name: w.name, from: w.from, to: w.to, pnl: doc, pnlFor: w.pnlFor });
     if (!patch) { toast(G.pnlBookCheck(w) || 'Couldn’t save. Try again.'); return false; }
+    var tabBad = 'pnlFor' in patch ? G.pnlForCheck(patch.pnlFor, myArtistNames(), true, pnlForTaken()) : '';
+    if (tabBad) { toast(tabBad); return false; }
     if (!Object.keys(patch).length) { toast('Saved'); return true; }
     var B = window.GR_BACKEND, now = getTour(book.id);
     if (S.mode === 'db' && B && typeof B.tourFresh === 'function') {
@@ -24467,6 +24616,19 @@
     }
     if (G.pnlBookClash(book.was, now, patch)) { toast('Someone else just changed this P&L. Open it again.'); return false; }
     if (!(await api.update(book.id, patch))) return false;
+    if ('pnlFor' in patch) {
+      var got = getTour(book.id), tabNow = G.pnlForName(patch.pnlFor);
+      if (G.tourFinished(got) && !G.pnlForLanded(got, patch)) { toast(WORDS.pnlGroupDone(tourNameOf(got), 0), 5200); return false; }
+      var r = S.route, tabTo = function (to) {
+        if (!G.isObj(to) || to.name !== 'offtour' || (to.view !== 'pnl' && to.view !== 'tours')) return to;
+        var x = Object.assign({}, to, { artist: tabNow });
+        if (tabNow) delete x.none; else x.none = true;
+        return x;
+      };
+      if (r && r.name === 'history' && G.isObj(r.sum) && r.sum.id === book.id) {
+        S.route = Object.assign({}, r, { back: tabTo(r.back), sum: Object.assign({}, r.sum, G.isObj(r.sum.ls) ? { ls: Object.assign({}, r.sum.ls, { to: tabTo(r.sum.ls.to) }) } : {}) });
+      }
+    }
     toast('Saved');
     render(true);
     return true;
@@ -24507,9 +24669,9 @@
         h('p', { class: 'sh-sub' }, G.parseDay(o.first) ? tourSpan(o.first, o.last || o.first) : ''),
         status ? h('p', { class: 'note pnl-said' }, status) : null,
         h('div', { class: 'bh-stats pnl-sum' },
-          h('div', { class: 'bh-stat' }, h('span', { class: 'bh-k' }, 'Came in'), h('strong', { class: 'bh-v num' }, money(t.income))),
-          h('div', { class: 'bh-stat' }, h('span', { class: 'bh-k' }, 'Went out'), h('strong', { class: 'bh-v num' }, money(t.out))),
-          h('div', { class: 'bh-stat' }, h('span', { class: 'bh-k' }, 'Net'), h('strong', { class: 'bh-v num' }, money(Math.round(t.income) - Math.round(t.out), true)))),
+          h('div', { class: 'bh-stat' }, h('span', { class: 'bh-k' }, 'Came in'), h('strong', { class: 'bh-v num', style: nAttr(money(t.income)) }, money(t.income))),
+          h('div', { class: 'bh-stat' }, h('span', { class: 'bh-k' }, 'Went out'), h('strong', { class: 'bh-v num', style: nAttr(money(t.out)) }, money(t.out))),
+          h('div', { class: 'bh-stat' }, h('span', { class: 'bh-k' }, 'Net'), h('strong', { class: 'bh-v num' }, money(G.cents(G.cents(t.income) - G.cents(t.out)), true)))),
         h('h3', { class: 'mn-h mn-over' }, 'Came in'), h('div', { class: 'ledger' }, cameIn),
         h('h3', { class: 'mn-h mn-over' }, 'Went out'),
         h('div', { class: 'ledger' }, boxOf(shown, d.lines), extra.map(function (k) { return rowEl(G.extraCatLabel(k), d.lines[k]); }),
@@ -25000,7 +25162,7 @@
     var made = c.made, me = x.me;
     S.pnlEvery = S.pnlEvery || {};
     return [
-      me.waitingLeft > 0.5 ? h('p', { class: 'note bh-lead' }, me.waitingNights === 1
+      me.waitingLeft > 0.004 ? h('p', { class: 'note bh-lead' }, me.waitingNights === 1
         ? '1 guarantee is not marked received. Net leaves out ' + money(me.waitingLeft) + ' until it is.'
         : me.waitingNights + ' guarantees are not marked received. Net leaves out ' + money(me.waitingLeft) + ' until they are.') : null,
       usual && made.usual != null && made.rate != null ? h('p', { class: 'note bh-lead' }, 'The tour made ' + money(made.rate) + ' a show before Members’ pay. You usually make ' + money(made.usual) + '.') : null,
@@ -25311,9 +25473,9 @@
     };
     var artists = names.filter(function (n) { return n === artist || yearsOf(n, true).indexOf(year) >= 0; });
     var stat = function (k, cents, net) {
-      var v = Math.round(cents / 100);
+      var v = Math.round(G.num(cents)) / 100;
       return h('div', { class: 'bh-stat' + (net ? ' net' + (v < 0 ? ' neg' : ' pos') : '') },
-        h('span', { class: 'bh-k' }, k), h('strong', { class: 'bh-v num' }, money(v, !!net)));
+        h('span', { class: 'bh-k' }, k), h('strong', { class: 'bh-v num', style: nAttr(money(v, !!net)) }, money(v, !!net)));
     };
     var withBuds = function () { if (!pack.buds) pack.buds = G.cpaBuds(got.input, pack); return pack; };
     var dl = function (label, kind) {
@@ -26558,8 +26720,15 @@
   function offTopTabs(fr, artist, current, lit) {
     var tabs = [];
     if (lit === undefined) lit = artist;
+    if (current === 'off' || current === 'mypay') lit = pnlForKept(fr, artist) || lit;
     var none = (current === 'tours' || current === 'pnl') && !!(S.route && S.route.none);
     var named = function (to) { if (none) to.none = true; return to; };
+    var pnlLit = lit;
+    if (current === 'tours' && !fr.host && !none) {
+      var asked = String((S.route && S.route.artist) || '').trim().toLowerCase();
+      var askedTab = asked ? G.pnlForTabs(pnlMoneyRows()).filter(function (x) { return x.key === asked; })[0] : null;
+      if (askedTab) pnlLit = askedTab.name;
+    }
     if (fr.host) {
       var ht = getTour(fr.host) || {};
       var back = function (view) { return function () { go({ name: 'tour', id: fr.host, view: view, list: (S.route && S.route.list) || null }); }; };
@@ -26583,7 +26752,7 @@
     if (pnlTabOn() && (current === 'pnl' || (fr.host ? canSeeMoney(fr.host) : seesBudgets()))) {
       tabs.push({ label: WORDS.pnlTab, on: current === 'pnl', go: function () {
         if (current === 'pnl') return;
-        var to = named(offRoute(lit, 'pnl', fr.host));
+        var to = named(offRoute(pnlLit, 'pnl', fr.host));
         if (fr.host) to.list = (S.route && S.route.list) || null;
         go(to);
       } });
@@ -26624,15 +26793,21 @@
   }
   function projPills(tab, rows) {
     var own = offPillNames();
-    if (own.length < 2) return [];
-    var seen = Object.create(null), out = [], none = false;
-    var add = function (n) { var k = n.toLowerCase(); if (!seen[k]) { seen[k] = true; out.push(n); } };
-    own.forEach(add);
+    if (own.length < 2 && tab !== 'pnl') return [];
     if (!rows) {
       var l = tab === 'tours' ? offToursSplit() : null;
       rows = l ? l.upcoming.concat.apply(l.upcoming, l.past.map(function (y) { return y.tours; })) : tab === 'pnl' ? pnlTabRows() : tab === 'mypay' ? scopedTours() : [];
     }
-    rows.forEach(function (e) { var a = artistOf(e[1]); if (a) add(a); else none = true; });
+    if (own.length < 2 && !G.pnlTabsShow(rows)) return [];
+    var seen = Object.create(null), out = [], none = false;
+    var add = function (n) { var k = n.toLowerCase(); if (!seen[k]) { seen[k] = true; out.push(n); } };
+    (own.length < 2 ? own.filter(function (n) {
+      var k = n.toLowerCase();
+      return rows.some(function (e) { var at = G.pnlTabOf(e); return at.kind === 'artist' && at.key === k; });
+    }) : own).forEach(add);
+    rows.forEach(function (e) { var at = G.pnlTabOf(e); if (at.kind === 'artist') add(at.name); else if (at.kind === 'none') none = true; });
+    var tabs = G.pnlForTabs(rows);
+    if (tabs.length) G.pnlForTabs(rows, pnlMoneyRows()).forEach(function (x) { add(x.name); });
     if (none) add(WORDS.noArtist);
     return out;
   }
@@ -26644,8 +26819,14 @@
     return find(want) || find(pick) || find(home) || names[0] || '';
   }
   function projHas(e, lit, none) {
-    var a = artistOf(e[1]).toLowerCase();
-    return none ? !a : !!a && a === String(lit || '').trim().toLowerCase();
+    var k = G.pnlTabOf(e).key;
+    return none ? !k : !!k && k === String(lit || '').trim().toLowerCase();
+  }
+  function pnlForKept(fr, artist) {
+    var pick = String(offPickGet() || '').trim(), key = pick.toLowerCase();
+    if (!key || (fr && fr.host) || offPillNames().some(function (n) { return n.toLowerCase() === key; })) return '';
+    if (!G.pnlForTabs(pnlMoneyRows()).some(function (x) { return x.key === key; })) return '';
+    return String(artist || '').trim().toLowerCase() === String(offArtistFor('') || '').trim().toLowerCase() ? pick : '';
   }
   function payPickKey() {
     var B = window.GR_BACKEND;
@@ -26926,7 +27107,8 @@
       var tap = G.isPnlDoc(e[1]) && !G.isPnlBook(e[1]) ? function () { go(pnlBookRoute(e[0], here, { to: here, label: 'Tours', short: 'Back' })); }
         : function () { openTour(e[0], tourBudget(e[0]).view, here, 'Tours', 'list'); };
       var pnlSum = G.isPnlBook(e[1]) && pnlPast(e[1]) && roleKnown(e[0]) && canSeeMoney(e[0]) ? function () { go(pnlSummaryRoute(e[0], here, 'Tours')); } : null;
-      return h('li', null, tourListRow(e, tap, G.isPnlDoc(e[1]) ? pnlSum : onSummary, { kind: true, none: WORDS.noDatesYet }));
+      var el = tourListRow(e, tap, G.isPnlDoc(e[1]) ? pnlSum : onSummary, { kind: true, none: WORDS.noDatesYet });
+      return h('li', null, G.isPnlDoc(e[1]) ? pnlRowSlide(e, el) : el);
     };
     var empty = !names.length ? emptyState('No tours yet', 'Once there is a tour, its budget shows up here, year by year.')
       : emptyState(none ? WORDS.toursNoneNo : WORDS.toursNoneFor(lit), 'Once there is a tour, its budget shows up here, year by year.');
@@ -26965,7 +27147,7 @@
     var row = function (e) {
       var tap = function () { go(pnlBookRoute(e[0], here, { to: here, label: WORDS.pnlBack, short: 'Back' })); };
       var sum = G.isPnlBook(e[1]) && pnlPast(e[1]) && roleKnown(e[0]) && canSeeMoney(e[0]) ? function () { go(pnlSummaryRoute(e[0], here, WORDS.pnlBack)); } : null;
-      return h('li', null, tourListRow(e, tap, sum, { kind: true, none: WORDS.noDatesYet }));
+      return h('li', null, pnlRowSlide(e, tourListRow(e, tap, sum, { kind: true, none: WORDS.noDatesYet })));
     };
     var group = function (g) {
       var mine = rows.filter(function (e) { return G.pnlGroupKey(G.pnlGroup(e[1])) === g.key; }), split = offPnlSplit(mine);
@@ -27201,6 +27383,8 @@
   async function offMoveBackFinish(id, eid, e) {
     var patch = { charges: {} };
     patch.charges[String(e.moved.id)] = offBackLine(e);
+    var back = G.catsOffBack(getTour(id), patch.charges[String(e.moved.id)].category);
+    if (back) patch.catsOff = back;
     if (!(await api.update(id, patch))) return false;
     if (S.drafts) delete S.drafts['exp:' + id];
     return saveMyPayBook(id, function (next) { if (G.isObj(next.entries)) delete next.entries[eid]; });
@@ -28456,14 +28640,15 @@
         h('span', { class: 'hint' + (sm.remainder > 0.004 ? '' : ' done') },
           (sm.remainder > 0.004 ? money(sm.remainder) + ' to sort' : 'All sorted') +
           ' \u00b7 ' + (sm.owed > 0 ? money(sm.owed) + ' owed' : 'paid off'))),
-      h('span', { class: 'amt num glow ex-proj', 'aria-label': 'Projected not set' }, '\u2014'),
-      creditCell(sm.remainder - Math.min(sm.paidOff, sm.remainder)),
-      paidCell(Math.min(sm.paidOff, sm.remainder)),
-      cashCell(0)
+      exNums(h('span', { class: 'amt num glow ex-proj', 'aria-label': 'Projected not set' }, '\u2014'),
+        creditCell(sm.remainder - Math.min(sm.paidOff, sm.remainder)),
+        paidCell(Math.min(sm.paidOff, sm.remainder)),
+        cashCell(0),
+        canSeeMoney(id) ? icon('chevron', 18) : null)
     ];
-    if (!canSeeMoney(id)) return h('div', { class: 'row ex-row cc-row' }, inner);
-    return h('button', { class: 'row rowbtn ex-row cc-row', type: 'button',
-      onclick: function () { openFeedCardSheet(id, card.id); } }, inner, icon('chevron', 18));
+    if (!canSeeMoney(id)) return h('div', { class: 'row ex-row ex-fit cc-row' }, inner);
+    return h('button', { class: 'row rowbtn ex-row ex-fit cc-row', type: 'button',
+      onclick: function () { openFeedCardSheet(id, card.id); } }, inner);
   }
   function plainCardRow(id, t, c) {
     var list = cardCharges(t, c).filter(function (ch) { return !ch.accounted && ch.category; });
@@ -28474,11 +28659,11 @@
         h('span', { class: 'cc-name' }, c.label),
         h('span', { class: 'hint' }, (c.kind === 'debit' ? 'Debit card' : 'Credit card') +
           (list.length ? ' \u00b7 ' + money(total) + ' \u00b7 ' + plural(list.length, 'charge') : ''))),
-      dash('glow ex-proj'), dash('ex-paid'), dash('ex-done'), dash('ex-cash')
+      exNums(dash('glow ex-proj'), dash('ex-paid'), dash('ex-done'), dash('ex-cash'), canSeeMoney(id) ? icon('chevron', 18) : null)
     ];
-    if (!canSeeMoney(id)) return h('div', { class: 'row ex-row cc-row' }, inner);
-    return h('button', { class: 'row rowbtn ex-row cc-row', type: 'button',
-      onclick: function () { openCardCharges(id, c); } }, inner, icon('chevron', 18));
+    if (!canSeeMoney(id)) return h('div', { class: 'row ex-row ex-fit cc-row' }, inner);
+    return h('button', { class: 'row rowbtn ex-row ex-fit cc-row', type: 'button',
+      onclick: function () { openCardCharges(id, c); } }, inner);
   }
   function openCardCharges(id, c) {
     var t = sheetBook(id);
@@ -28611,12 +28796,12 @@
     var net = r2(income - spent);
     var some = function (x) { return x.v > 0; };
     var fit = function (parts, total) {
-      var whole = G.footTo(parts.map(function (x) { return x.v; }), total, 1);
-      parts.forEach(function (x, i) { if (!x.say) x.say = money(whole[i]); });
+      var shown = G.footTo(parts.map(function (x) { return x.v; }), total, 0.01);
+      parts.forEach(function (x, i) { if (!x.say) x.say = money(shown[i]); });
     };
     var left = off ? [] : incParts.filter(some);
     fit(left, income);
-    var gap = money(Math.abs(Math.round(income) - Math.round(spent)));
+    var gap = money(Math.abs(G.cents(G.cents(income) - spent)));
     if (!off && net < 0) left.push({ label: 'Behind', v: -net, cls: 'behind', say: gap });
     var right = expParts.filter(some);
     fit(right, spent);
@@ -28671,7 +28856,8 @@
       }
       return g;
     };
-    var svg = s('svg', { class: 'xs-flow' + (since < 1200 ? ' anim' : ''), viewBox: '0 0 ' + W + ' ' + f(H), width: '100%', 'aria-hidden': 'true' });
+    var long = left.concat(right).some(function (x) { return String(x.say || money(x.v)).length > 12; });
+    var svg = s('svg', { class: 'xs-flow' + (since < 1200 ? ' anim' : '') + (long ? ' xs-long' : ''), viewBox: '0 0 ' + W + ' ' + f(H), width: '100%', 'aria-hidden': 'true' });
     left.forEach(function (x, i) { svg.appendChild(part(x, i, 'in', (H - hl) / 2)); });
     svg.appendChild(s('rect', { class: 'xs-trunk', x: XM, y: f(trunkY), width: BAR, height: TRUNK, rx: 2 }));
     right.forEach(function (x, i) { svg.appendChild(part(x, left.length + i, 'out', (H - hr) / 2)); });
@@ -28687,7 +28873,7 @@
     var say = function (parts) { return parts.map(function (x) { return x.label + ' ' + (x.say || money(x.v)) + (x.sub ? ' (' + x.sub + ' a show)' : ''); }).join(', '); };
     var kind = off ? 'off' : 'on';
     var body = h('div', { class: 'xs-body' },
-      h('div', { class: 'xs-heads' }, off ? null : head('Income', income, 'in'), head('Expenses', spent, 'out')),
+      h('div', { class: 'xs-heads', style: nAttr(off ? '' : money(income), money(spent)) }, off ? null : head('Income', income, 'in'), head('Expenses', spent, 'out')),
       svg);
     var slide = function (pct) { body.style.transform = pct ? 'translateX(' + pct.toFixed(2) + '%)' : ''; };
     S.xsShift = S.xsShift || {};
@@ -28715,6 +28901,14 @@
   function exNums() {
     return h('span', { class: 'ex-nums' }, Array.prototype.slice.call(arguments));
   }
+  function exAmtTexts(rows, tot) {
+    var out = [];
+    (rows || []).forEach(function (r) {
+      if (!r || typeof r.querySelectorAll !== 'function' || !!(r.classList && r.classList.contains('ex-total')) !== tot) return;
+      Array.prototype.forEach.call(r.querySelectorAll('.amt'), function (a) { out.push(a.textContent); });
+    });
+    return out;
+  }
   function tabExpenses(id, t, c, o) {
     var off = !!(o && o.off), partsOnly = !!(o && o.parts), readOnly = !!(o && o.readOnly);
     var studio = G.isStudioDoc(t) || G.isPnlBook(t);
@@ -28733,6 +28927,7 @@
       swipeKeys = {};
       G.pnlCatsNow(t).forEach(function (cc) { if (pnlCatEditOk(id, cc.key)) swipeKeys[cc.key] = true; });
     }
+    else if (!partsOnly && edit && !G.isPnlDoc(t) && canWrite()) swipeKeys = G.catSlides(t, true);
     var swiped = 0;
     var head = h('div', { class: 'row ex-head', 'aria-hidden': 'true' },
       h('span', null, ''), h('span', { class: 'ex-proj' }, 'Projected'), h('span', { class: 'ex-paid' }, 'Credit'),
@@ -28793,6 +28988,13 @@
       }, inner);
       if (!swipeKeys || !swipeKeys[l.key]) return rowBtn;
       swiped += 1;
+      var acts = swipeKeys[l.key];
+      if (acts !== true) {
+        return swipeRow(rowBtn, [
+          acts.edit ? h('button', { class: 'sw-edit', type: 'button', 'aria-label': 'Edit ' + l.label, onclick: function () { openCatRename(id, l.key); } }, icon('edit', 16), 'Edit') : null,
+          h('button', { class: 'sw-undo', type: 'button', 'aria-label': 'Delete ' + l.label, onclick: function () { pnlCatDeleteAsk(id, l.key); } }, icon('trash', 16), 'Delete')
+        ].filter(Boolean), { noTapOpen: true, tapOnlyCloses: true });
+      }
       return swipeRow(rowBtn, [
         h('button', { class: 'sw-edit', type: 'button', 'aria-label': 'Edit ' + l.label, onclick: function () { openPnlCatRename(id, l.key); } }, icon('edit', 16), 'Edit'),
         h('button', { class: 'sw-undo', type: 'button', 'aria-label': 'Delete ' + l.label, onclick: function () { pnlCatDeleteAsk(id, l.key); } }, icon('trash', 16), 'Delete')
@@ -28867,11 +29069,11 @@
     projTotal = toCent(projTotal); creditTotal = toCent(creditTotal); paidOutTotal = toCent(paidOutTotal); cashTotal = toCent(cashTotal);
     if (o && o.totals) { o.totals.credit = creditTotal; o.totals.debit = paidOutTotal; o.totals.cash = cashTotal; }
     [['proj', projTotal], ['credit', creditTotal], ['debit', paidOutTotal], ['cash', cashTotal]].forEach(function (col) {
-      var list = shown[col[0]], whole = G.footTo(list.map(function (x) { return x.v; }), col[1], 1);
+      var list = shown[col[0]], fitted = G.footTo(list.map(function (x) { return x.v; }), col[1], 0.01);
       list.forEach(function (x, i) {
         if (Math.abs(x.v) <= 0.004) return;
-        x.el.textContent = money(whole[i]);
-        x.el.setAttribute('aria-label', x.word + ' ' + money(whole[i]));
+        x.el.textContent = money(fitted[i]);
+        x.el.setAttribute('aria-label', x.word + ' ' + money(fitted[i]));
       });
     });
     rows.push(h('div', { class: 'row total ex-total' },
@@ -28890,8 +29092,8 @@
     return [
       off && readOnly ? expenseSummary(c, expParts, off) : null,
       baselineOffer,
-      swiped ? h('p', { class: 'note sw-hint' }, WORDS.pnlCatsSwipe) : null,
-      h('div', { class: 'ledger' }, rows)
+      swiped && G.isPnlBook(t) ? h('p', { class: 'note sw-hint' }, WORDS.pnlCatsSwipe) : null,
+      h('div', { class: 'ledger' + G.exFitClass(exAmtTexts(rows, false), exAmtTexts(rows, true)) }, rows)
     ];
   }
   function chargeSource(t, ch) {
@@ -29672,7 +29874,7 @@
   function cpaMoneyBox(id, label, value, nextId) {
     var input = h('input', { id: id, type: 'text', inputmode: 'decimal', autocomplete: 'off', 'aria-label': label,
       enterkeyhint: nextId ? 'next' : 'done', placeholder: 'Not counted yet',
-      value: typeof value === 'number' ? String(Math.round(value * 100) / 100) : '',
+      value: typeof value === 'number' ? (Math.round(value * 100) % 100 ? (Math.round(value * 100) / 100).toFixed(2) : String(Math.round(value * 100) / 100)) : '',
       onkeydown: function (e) {
         if (e.key !== 'Enter') return;
         e.preventDefault();
@@ -30563,7 +30765,7 @@
       if (!label) { toast('Type the new name first'); return; }
       if (label === was) { closeSheet(); return; }
       var tt = getTour(id) || t;
-      var clash = chargeCats(tt).filter(function (c) {
+      var clash = catsAllOf(tt).filter(function (c) {
         return c.key !== key && (c.label.toLowerCase() === label.toLowerCase() || (c.key === 'crew' && payName(label)));
       })[0];
       if (clash || payName(label)) { toast('“' + (clash ? clash.label : label) + '” is already a category. Pick another name.', 4200); return; }
@@ -31576,7 +31778,7 @@
       var pay = G.crewPay(t, p), got = crewPaidTo(t, p), paidN = crewPayments(t, p).length;
       var head = h('div', { class: 'pay-top cwp-top' },
         h('div', { class: 'pay-photo' }, personPhoto({ name: p.name || 'Crew', avatar: crewFaceOf(id, p) }, 'sm')),
-        h('div', { class: 'pay-sum-tabs' },
+        h('div', { class: 'pay-sum-tabs', style: nAttr(money(pay), money(got)) },
           h('div', { class: 'pay-sum-tab on cwp-sum' }, h('span', { class: 'pay-sum-k' }, 'PROJECTED'), h('strong', { class: 'pay-sum-v num' }, money(pay))),
           h('div', { class: 'pay-sum-tab on cwp-sum' }, h('span', { class: 'pay-sum-k' }, 'PAID'), h('strong', { class: 'pay-sum-v num' }, money(got)))));
       var pct = pay > 0 ? Math.min(100, Math.floor(got / pay * 100)) : (got > 0 ? 100 : 0);
@@ -32369,7 +32571,7 @@
         incParts: inc.lines.filter(function (l) { return l.total > 0; }).map(function (l) { return { label: l.key === 'tour' ? 'Tour pay' : l.label, v: l.total, cls: inCls[l.key] || 'inother' }; }) },
       bookParts(exBy, exName), false)
       || h('p', { class: 'note pay-note' }, 'Nothing logged yet. Log your pay under Income and what you spend under Expenses, and the picture draws itself.');
-    var net = Math.round(inc.gross) - Math.round(book.spent);
+    var net = G.cents(G.cents(inc.gross) - G.cents(book.spent));
     var netLine = h('p', { class: 'pay-sum' }, 'Gross ', h('strong', { class: 'num' }, money(inc.gross)), ' · spent ', h('strong', { class: 'num' }, money(book.spent)),
       ' · net ', h('strong', { class: 'num' + (net < 0 ? ' neg' : '') }, money(net)));
     var pays = Array.isArray(tourPays) ? tourPays : [];
@@ -32381,7 +32583,7 @@
     climb = climb || h('p', { class: 'note pay-note' }, 'The graph draws itself once there’s a payment or an entry to show.');
     if (tab === 'income') {
       var incShown = inc.lines.filter(function (l) { return !(off && l.key === 'tour'); });
-      var incWhole = G.footTo(incShown.map(function (l) { return l.total; }), inc.gross, 1);
+      var incWhole = G.footTo(incShown.map(function (l) { return l.total; }), inc.gross, 0.01);
       var incRows = incShown.map(function (l, li) {
         var tourLine = l.key === 'tour';
         return h('button', { class: 'row rowbtn ex-row', type: 'button', onclick: function () { if (tourLine) openMyPayments(c.info); else openMyPayIncome(id, l.key); } },
@@ -32416,7 +32618,7 @@
         cell(l.credit, 'ex-paid', 'Credit'), cell(l.debit, 'ex-done', 'Debit'), cell(l.cash, 'ex-cash', 'Cash'),
         icon('chevron', 18))) };
     })).map(function (x) { return x.el; });
-    var cellWhole = G.footTo(cells.map(function (x) { return x.v; }), book.spent, 1);
+    var cellWhole = G.footTo(cells.map(function (x) { return x.v; }), book.spent, 0.01);
     cells.forEach(function (x, i) {
       if (Math.abs(x.v) <= 0.004) return;
       x.el.textContent = money(cellWhole[i]);
@@ -32424,7 +32626,7 @@
     });
     return [ask, lead, climb, netLine,
       h('h3', { class: 'mn-h mn-over' }, 'My expenses'),
-      h('div', { class: 'ledger' }, colHead, lines),
+      h('div', { class: 'ledger' + G.exFitClass(exAmtTexts(lines, false), []) }, colHead, lines),
       myPaySetupRow(id),
       myPayBottom(id, h('button', { class: 'btn quiet sm glow', type: 'button', onclick: function () { openMyPayCat(id, null); } }, icon('plus', 14), 'Add expense'))];
   }
@@ -33311,7 +33513,7 @@
   function myPayCats(id) {
     var c = S.myPay && S.myPay[id], names = myPayNames(id), t = getTour(id);
     var more = Object.keys(names).map(function (k) { return { key: k, label: names[k] }; });
-    if (t && canSeeMoney(id)) more = more.concat(chargeCats(t).filter(function (x) { return !G.isDerived(x.key) && x.key !== 'offdebt'; }));
+    if (t && canSeeMoney(id)) more = more.concat(catsAllOf(t).filter(function (x) { return !G.isDerived(x.key) && x.key !== 'offdebt'; }));
     return G.payCategories(c && c.book, { more: more, names: names });
   }
   function myPayCatName(id, key) {
@@ -33904,13 +34106,13 @@
       var date = h('input', { class: 'input', type: 'date', 'aria-label': 'Day', value: st.date, oninput: function (e) { st.date = e.target.value; } });
       var note = h('input', { class: 'input', type: 'text', maxlength: 60, placeholder: 'What for (optional)', 'aria-label': 'Note', value: st.note,
         oninput: function (e) { st.note = e.target.value; } });
-      var projIn = h('input', { class: 'input', type: 'number', inputmode: 'decimal', step: '1', min: '0', placeholder: 'Not set',
-        'aria-label': 'Projected for this category', value: projNow == null ? '' : projNow,
+      var projIn = h('input', { class: 'input', type: 'number', inputmode: 'decimal', step: '0.01', min: '0', placeholder: 'Not set',
+        'aria-label': 'Projected for this category', value: projNow == null ? '' : Math.round(G.num(projNow) * 100) % 100 ? G.cents(projNow).toFixed(2) : String(G.cents(projNow)),
         onchange: async function (e) {
           var v = e.target.value;
           if (await saveMyPayBook(id, function (next) {
             next.projected = G.isObj(next.projected) ? next.projected : {};
-            if (v === '') delete next.projected[st.key]; else next.projected[st.key] = Math.max(0, Number(v) || 0);
+            if (v === '') delete next.projected[st.key]; else next.projected[st.key] = Math.max(0, G.cents(Number(v) || 0));
             Object.keys(G.MY_PAY_WAS).forEach(function (old) { if (G.MY_PAY_WAS[old] === st.key) delete next.projected[old]; });
           })) toast('Projected saved');
         } });
@@ -37533,9 +37735,9 @@
             if (!tNow) { closeSheet(); return; }
             var c = guaranteeQuickApply(incomeInit(s, tNow), { gross: typed.gross, dep: typed.dep,
               tax: typed.tax, recv: mode !== 'card' ? typed.recv : null, mode: mode, show: s });
-            var before = G.round(G.calc(tNow).net);
+            var before = G.cents(G.calc(tNow).net);
             await save(incomePatchFor(s, c, tourId), 'Guarantee · ' + money(typed.gross));
-            var after = G.round(G.calc(getTour(tourId) || tNow).net);
+            var after = G.cents(G.calc(getTour(tourId) || tNow).net);
             if (before < 0 && after >= 0 && moneyLead(tourId)) sendNotify(tourId, 'green', { net: money(after, true) });
           })
         ];
@@ -38776,6 +38978,14 @@
     else if (what === 'rate') openRateWizard(a, b);
     else if (what === 'today') openToday(a, b);
     else openGuestForm(a, b, show, S.mode === 'db', function () { closeSheet(); render(true); });
+  };
+  if (window.__harness) window.__harness.openDsEdit = function (a, b, tries) {
+    var t = getTour(a);
+    if (!S.loaded || !S.labelsIn || !t || !G.isObj(t.shows) || !G.isObj(t.shows[b])) {
+      if ((tries || 0) < 40) setTimeout(function () { window.__harness.openDsEdit(a, b, (tries || 0) + 1); }, 250);
+      return;
+    }
+    openDaySheetEditor(a, b);
   };
   function removeGotFlowers(g) {
     var B = window.GR_BACKEND;
@@ -40141,7 +40351,7 @@
   async function wzShowSave(w, s0, sheet) {
     var own = Object.keys(sheet).filter(function (k) {
       var v = sheet[k];
-      return k !== 'postedAt' && k !== 'tz' && (Array.isArray(v) ? v.length > 0 : !!String(v == null ? '' : v).trim());
+      return k !== 'postedAt' && k !== 'tz' && k !== 'template' && (Array.isArray(v) ? v.length > 0 : !!String(v == null ? '' : v).trim());
     });
     var ds = own.some(function (k) { return k !== 'venueAddress' && k !== 'venuePhone'; }) ? sheet
       : own.length ? { venueAddress: sheet.venueAddress, venuePhone: sheet.venuePhone } : null;
@@ -41156,7 +41366,9 @@
     var s = t && G.isObj(t.shows) && G.isObj(t.shows[showId]) ? t.shows[showId] : null;
     if (!s) return;
     var ed = daySheetEditor(t, s, tourId, showId, prefill, null);
-    openSheet(ed.build, { label: 'Day sheet', cls: 'ds-ed-sheet', onClose: function () { todayBack(tourId, showId, ed.posted()); } });
+    var o = { label: 'Day sheet', cls: 'ds-ed-sheet', onClose: function () { todayBack(tourId, showId, ed.posted()); } };
+    ed.reopen = function () { openSheet(ed.build, o); };
+    openSheet(ed.build, o);
   }
   function daySheetEditor(t, s, tourId, showId, prefill, make) {
     var d0 = G.isObj(prefill) ? prefill : (G.isObj(s.daySheet) ? s.daySheet : {});
@@ -41201,16 +41413,38 @@
       if (JSON.stringify([vipCleanRows(f.vipTimes), f.vipEarly.trim()]) !== vipAuto) return true;
       return vipWas.lines.some(function (l, i) { return f.extras.indexOf(l) < 0 || l.label + '\n' + l.value !== vipWas.said[i]; });
     };
-    var lineup = tourBands(t);
-    if (lineup.length) {
-      if (!f.soundchecks.length) {
-        f.soundchecks = lineup.map(function (b) { return { band: b, time: '', end: '' }; });
-      }
-      if (!f.setTimes.length) {
-        f.setTimes = lineup.map(function (b) { return { band: b, time: '', end: '' }; });
-      }
-    }
+    var lineup = tourBands(t), seeded = {};
+    var billIn = function (k) {
+      if ((k !== 'soundchecks' && k !== 'setTimes') || f[k].length || !lineup.length) return false;
+      f[k] = lineup.map(function (b) { return { band: b, time: '', end: '' }; });
+      seeded[k] = JSON.stringify(f[k]);
+      return true;
+    };
+    var billOut = function (shown) {
+      return ['soundchecks', 'setTimes'].filter(function (k) {
+        if (shown[k] || !seeded[k]) return false;
+        var still = JSON.stringify(f[k]) === seeded[k];
+        if (still) f[k] = [];
+        delete seeded[k];
+        return still;
+      });
+    };
     G.DS_AMENITIES.forEach(function (a) { f[a[0]] = d0[a[0]] || ''; });
+    var tplKey = (function () { var x = G.dsSheetTpl(d0, dsTplList()); return x ? x.key : ''; })();
+    f.template = tplKey;
+    var tplTouched = G.isObj(prefill) && typeof prefill.template === 'string' &&
+      prefill.template !== (function () { var x = G.dsSheetTpl(s.daySheet, dsTplList()); return x ? x.key : ''; })();
+    var opened = {}, more = {}, addingSec = false, live = null;
+    var hadTpl = !!(String((G.isObj(s.daySheet) && s.daySheet.template) || '') || String(d0.template || ''));
+    var holdsNow = function (k) {
+      return G.dsSecHolds(k, f) && !(seeded[k] && JSON.stringify(f[k]) === seeded[k]);
+    };
+    G.DS_SECTIONS.forEach(function (sec) { if (G.dsSecHolds(sec.key, f)) opened[sec.key] = true; });
+    var tplNow = function () {
+      var x = tplKey ? dsTplList().filter(function (y) { return y.key === tplKey; })[0] : null;
+      if (!x) tplKey = f.template = '';
+      return x || null;
+    };
     var inputs = {};
     var addrNote = h('span', { class: 'hint ds-found' }, '');
     var auto = { address: '', phone: '' };
@@ -41327,7 +41561,7 @@
                 h('span', { style: 'flex:0 0 40px' }, '')));
           });
           kids.push(h('button', { class: 'btn quiet block', type: 'button', style: 'min-height:42px',
-            onclick: function () { f[key].push({ band: '', time: '', end: '' }); build(); } }, addLabel));
+            onclick: function () { if (!billIn(key)) f[key].push({ band: '', time: '', end: '' }); build(); } }, addLabel));
           host.replaceChildren.apply(host, kids);
         }
         build();
@@ -41373,13 +41607,13 @@
       }
       buildExtras();
       var lcHint = h('p', { class: 'hint ds-lc-tour', style: 'margin:-8px 0 20px' });
-      var lcBox = clockIn(function () { return f.lastCall; }, function (v) { f.lastCall = v; lcHintSay(); }, '6');
+      var lcBox = null;
       var lcHintSay = function () {
         var say = dsLastCallHint(t, f);
         lcHint.replaceChildren(say);
         lcHint.hidden = !say;
         var lc = G.showLastCall({ daySheet: f }, t);
-        lcBox.querySelector('.time-num').setAttribute('placeholder', lc && lc.tour ? G.splitTime(lc.time).main : '6');
+        if (lcBox) lcBox.querySelector('.time-num').setAttribute('placeholder', lc && lc.tour ? G.splitTime(lc.time).main : '6');
       };
       lcHintSay();
       var submit = async function (e) {
@@ -41414,6 +41648,8 @@
           sheet.vipEarly = String(d0.vipEarly == null ? '' : d0.vipEarly).trim();
         }
         G.DS_AMENITIES.forEach(function (a) { sheet[a[0]] = f[a[0]] || ''; });
+        var tplOn = tplKey && G.dsAnnounced(sheet) ? tplKey : '';
+        if (tplOn || (hadTpl && (tplTouched || !G.dsAnnounced(sheet)))) sheet.template = tplOn;
         sheet.postedAt = Date.now();
         try { sheet.tz = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (e2) { sheet.tz = ''; }
         if (make) { await make.save(sheet); return; }
@@ -41433,15 +41669,125 @@
           }
         }
       };
+      var secHost = h('div', { class: 'ds-secs' });
+      var openNodes = {};
+      var secClosed = function (sec) {
+        var b = h('button', { class: 'btn quiet block', type: 'button', style: 'min-height:42px',
+          onclick: function () { opened[sec.key] = true; paintSecs(); } }, sec.add);
+        return h('div', { class: 'field ds-add', 'data-sec': sec.key },
+          sec.key === 'amenities' ? null : h('span', { class: 'field-label' }, sec.label), b);
+      };
+      var secRemove = function (sec) {
+        sec.keys.forEach(function (k) { if (typeof f[k] === 'string') f[k] = ''; });
+        opened[sec.key] = false;
+        delete openNodes[sec.key];
+        if (sec.key === 'lastCall') lcBox = null;
+        lcHintSay();
+        paintSecs();
+      };
+      var secOpen = function (sec) {
+        var k = sec.key;
+        if (openNodes[k]) return openNodes[k];
+        var node;
+        if (k === 'soundchecks' || k === 'setTimes') node = group(sec.label, bandList(k, sec.add));
+        else if (k === 'vip') {
+          node = [group('VIP', bandList('vipTimes', sec.add)),
+            vipWas && (vipWas.rows.length || vipWas.lines.length || vipWas.early) ? h('p', { class: 'hint ds-vip-was' },
+              'Read from this sheet\u2019s old VIP line \u2014 check the bands and times.' +
+              (vipWas.lines.length ? ' Words it couldn\u2019t read are under More from the sheet.' : '')) : null];
+        }
+        else if (k === 'extras') node = h('div', { class: 'field' }, extrasHost);
+        else {
+          var x = h('button', { class: 'iconbtn sm ds-add-x', type: 'button', 'aria-label': 'Remove ' + sec.name,
+            onclick: function () { secRemove(sec); } }, icon('close', 16));
+          var one = function (label, box) { return h('div', { class: 'field-row' }, field(label, box), h('div', null)); };
+          var kids;
+          if (k === 'lobbyCall') kids = one('Lobby call', timeIn('lobbyCall', '11', 'AM'));
+          else if (k === 'loadIn') kids = h('div', { class: 'field-row' }, field('Load in', timeIn('loadIn', '2')), field('Load in ends', timeIn('loadInEnd', '4')));
+          else if (k === 'vipEarly') kids = one('Early VIP entry', timeIn('vipEarly', '6:30'));
+          else if (k === 'lastCall') {
+            lcBox = clockIn(function () { return f.lastCall; }, function (v) { f.lastCall = v; lcHintSay(); }, '6');
+            kids = [one('Last call for guest list', lcBox), lcHint];
+          } else if (k === 'doors') kids = one('Doors', clockIn(function () { return f.doors; }, function (v) { f.doors = v; lcHintSay(); }, '7'));
+          else if (k === 'loadOut') kids = one('Load out', timeIn('loadOut', '11:30'));
+          else if (k === 'driveNext') kids = field('Drive time to next venue', textIn('driveNext', '4h 20m \u2014 285 mi'));
+          else if (k === 'busCall') {
+            kids = [one('Bus call', timeIn('busCall', '1', 'AM')),
+              h('p', { class: 'hint' }, 'At this time Bus Check turns green on everyone\u2019s Today page, and stays green until they tap On Bus.')];
+          }
+          else if (k === 'amenities') {
+            kids = [h('div', { class: 'ds-add-hrow' }, h('h3', { class: 'ds-sec-h' }, 'Amenities'), x),
+              h('div', { class: 'ds-yns' }, G.DS_AMENITIES.map(function (a) { return yesNo(a[0], a[1]); }))];
+          }
+          node = h('div', { class: 'ds-add on' + (k === 'amenities' ? ' ds-add-amen' : ''), 'data-sec': k }, kids, k === 'amenities' ? null : x);
+          if (k === 'lastCall') lcHintSay();
+        }
+        openNodes[k] = node;
+        return node;
+      };
+      var secMore = function (hidden) {
+        return h('div', { class: 'field ds-add-more' },
+          h('button', { class: 'btn quiet block', type: 'button', style: 'min-height:42px', 'aria-expanded': String(addingSec),
+            onclick: function () { addingSec = !addingSec; paintSecs(); } }, '+ Add a section'),
+          addingSec ? h('div', { class: 'ds-add-list', role: 'group', 'aria-label': 'Sections to add' }, hidden.map(function (sec) {
+            return h('button', { class: 'ds-tpl-chip', type: 'button',
+              onclick: function () {
+                more[sec.key] = true; opened[sec.key] = true; addingSec = false;
+                if (billIn(sec.key)) delete openNodes[sec.key];
+                paintSecs();
+              } }, h('span', { class: 'ds-tpl-w' }, sec.label));
+          })) : null);
+      };
+      var paintSecs = function () {
+        var tpl = tplNow(), shown = {};
+        G.dsSecsShown(f, tpl ? tpl.sections : null, more, holdsNow).forEach(function (k) { shown[k] = true; });
+        billOut(shown).forEach(function (k) { delete openNodes[k]; });
+        var kids = [], head = '';
+        G.DS_SECTIONS.forEach(function (sec) {
+          if (!shown[sec.key]) return;
+          var open = !!sec.list || !!opened[sec.key];
+          if (sec.head !== head) {
+            head = sec.head;
+            if (!(sec.key === 'amenities' && open)) kids.push(h('h3', { class: 'ds-sec-h' }, sec.head));
+          }
+          kids.push(open ? secOpen(sec) : secClosed(sec));
+        });
+        var hidden = G.DS_SECTIONS.filter(function (sec) { return !shown[sec.key]; });
+        if (hidden.length) kids.push(secMore(hidden));
+        fillEl(secHost, kids);
+      };
+      var tplRow = h('div', { class: 'ds-tpls', role: 'group', 'aria-label': 'Day sheet templates' });
+      var paintTpl = function () {
+        var list = canWrite() ? dsTplList() : [], cur = tplNow();
+        var chip = function (key, words) {
+          return h('button', { class: 'ds-tpl-chip' + (key === tplKey ? ' on' : ''), type: 'button', 'aria-pressed': String(key === tplKey),
+            onclick: function () {
+              if (key === tplKey) return;
+              tplKey = f.template = key; tplTouched = true; more = {}; addingSec = false;
+              paintTpl(); paintSecs();
+            } }, h('span', { class: 'ds-tpl-w' }, words));
+        };
+        tplRow.hidden = !list.length;
+        var pen = cur ? h('button', { class: 'iconbtn sm ds-tpl-edit', type: 'button', 'aria-label': 'Change template ' + cur.name,
+          onclick: function () { openDsTemplate(cur, tplBack); } }, icon('edit', 16)) : null;
+        var item = function (key, words) { var c = chip(key, words); return pen && key && key === tplKey ? h('span', { class: 'ds-tpl-on' }, c, pen) : c; };
+        fillEl(tplRow, list.length ? [item('', 'All sections')].concat(list.map(function (x) { return item(x.key, x.name); })) : []);
+      };
+      live = { paintTpl: paintTpl, paintSecs: paintSecs };
+      paintTpl();
+      paintSecs();
       return [
         make ? null : h('h2', { class: 'sh-title clean' }, 'Day sheet'),
         head,
         h('p', { class: 'sh-sub clean' }, (make && make.artist ? 'A show for ' + make.artist + '. ' : '') +
           'Everything the bus needs for the day. Leave anything blank and it just doesn\u2019t show.'),
+        canWrite() ? h('div', { class: 'ds-tpl' }, h('button', { class: make ? 'btn primary block' + cfCls(true) : 'btn quiet glow block', type: 'button',
+          onclick: function () { openDsTemplate(null, tplBack); } }, icon('plus', 18), 'Create a template')) : null,
         S.sample && canWrite() ? h('div', { class: 'ds-upload' }, fileControl({ accept: imageAccept(), cls: make ? 'btn primary block' + cfCls(true) : 'btn quiet glow block', icon: 'plus',
           label: 'Upload Day Sheet', ariaLabel: 'Upload a photo of the day sheet and fill the form from it',
           onFiles: function (files) { readDaySheetPhoto(tourId, showId, files[0], f, make); } }),
           h('p', { class: 'hint ds-upload-hint' }, 'A photo of the venue\u2019s day sheet: times, wifi, parking, the lot \u2014 filled in for you to check.')) : null,
+        tplRow,
         h('form', { class: 'sh-form ds-editor', onsubmit: submit, novalidate: true },
           whenWhere,
           h('h3', { class: 'ds-sec-h' }, 'Venue'),
@@ -41452,42 +41798,125 @@
           field('Wifi', textIn('wifi', 'Network name')),
           field('Wifi password', textIn('wifiPass', 'Password')),
           field('Parking', textIn('parking', 'Load in off 4th St alley, bus on the north lot')),
-          h('h3', { class: 'ds-sec-h' }, 'Schedule'),
-          h('div', { class: 'field-row' },
-            field('Lobby call', timeIn('lobbyCall', '11', 'AM')), h('div', null)),
-          h('div', { class: 'field-row' },
-            field('Load in', timeIn('loadIn', '2')),
-            field('Load in ends', timeIn('loadInEnd', '4'))),
-          group('Soundchecks', bandList('soundchecks', '+ Add a band\u2019s soundcheck')),
-          group('VIP', bandList('vipTimes', '+ Add a band\u2019s VIP')),
-          vipWas && (vipWas.rows.length || vipWas.lines.length || vipWas.early) ? h('p', { class: 'hint ds-vip-was' },
-            'Read from this sheet\u2019s old VIP line \u2014 check the bands and times.' +
-            (vipWas.lines.length ? ' Words it couldn\u2019t read are under More from the sheet.' : '')) : null,
-          h('div', { class: 'field-row' },
-            field('Early VIP entry', timeIn('vipEarly', '6:30')), h('div', null)),
-          h('div', { class: 'field-row' },
-            field('Last call for guest list', lcBox),
-            field('Doors', clockIn(function () { return f.doors; }, function (v) { f.doors = v; lcHintSay(); }, '7'))),
-          lcHint,
-          group('Set times', bandList('setTimes', '+ Add a band\u2019s set time')),
-          h('div', { class: 'field-row' },
-            field('Load out', timeIn('loadOut', '11:30')), h('div', null)),
-          field('Drive time to next venue', textIn('driveNext', '4h 20m \u2014 285 mi')),
-          h('h3', { class: 'ds-sec-h' }, 'Bus Check'),
-          h('div', { class: 'field-row' },
-            field('Bus call', timeIn('busCall', '1', 'AM')), h('div', null)),
-          h('p', { class: 'hint' }, 'At this time Bus Check turns green on everyone\u2019s Today page, and stays green until they tap On Bus.'),
-          h('h3', { class: 'ds-sec-h' }, 'Amenities'),
-          h('div', { class: 'ds-yns' }, G.DS_AMENITIES.map(function (a) { return yesNo(a[0], a[1]); })),
-          h('h3', { class: 'ds-sec-h' }, 'More from the sheet'),
-          h('div', { class: 'field' }, extrasHost),
+          secHost,
           make ? wzFoot(null, 'Next') : h('div', { class: 'stack' },
             h('button', { class: 'btn primary block', type: 'submit' }, 'Post day sheet'),
             h('button', { class: 'btn ghost block', type: 'button',
               onclick: function () { closeSheet(); } }, 'Cancel')))
       ];
     };
-    return { build: parts, posted: function () { return posted; } };
+    var tplBack = function (key) {
+      if (typeof key === 'string') { tplKey = f.template = key; tplTouched = true; more = {}; addingSec = false; }
+      if (ed.reopen) ed.reopen();
+      else if (live) { live.paintTpl(); live.paintSecs(); }
+    };
+    var ed = { build: parts, posted: function () { return posted; }, reopen: null };
+    return ed;
+  }
+  var DS_TPL_DOC = 'dsTemplates';
+  function dsTplList() { return G.dsTemplates(S.labels && S.labels[DS_TPL_DOC]); }
+  function dsTplSave(key, tpl) {
+    var make = function (r) { return G.dsTplPut(r, key, tpl); };
+    return homeFly(DS_TPL_DOC, make(S.labels[DS_TPL_DOC]), { fresh: make, failed: function (e) { saveFailed('your template', e); } });
+  }
+  function openDsTemplate(tpl, after) {
+    var name = tpl ? tpl.name : '';
+    var keep = tpl ? tpl.sections.slice() : G.DS_SECTIONS.map(function (sec) { return sec.key; });
+    var adding = false, asking = false, busy = false, left = false;
+    var title = tpl ? 'Change template' : 'Create a template';
+    var leave = function (key) {
+      if (left) return;
+      left = true;
+      closeSheet(true);
+      if (after) after(key);
+    };
+    var listHost = h('div', { class: 'dst-secs' }), footHost = h('div', { class: 'stack' });
+    var paint = function () {
+      var rows = G.DS_SECTIONS.filter(function (sec) { return keep.indexOf(sec.key) >= 0; }).map(function (sec) {
+        var del = function () { keep = keep.filter(function (k) { return k !== sec.key; }); paint(); };
+        var face = h('div', { class: 'row dst-row' },
+          h('div', { class: 'row-label' }, sec.label),
+          h('button', { class: 'iconbtn sm dst-x', type: 'button', 'aria-label': 'Delete ' + sec.label, onclick: del }, icon('close', 16)));
+        return mouseOnly() ? face : swipeRow(face, [h('button', { class: 'sw-undo', type: 'button', 'aria-label': 'Delete ' + sec.label, onclick: del },
+          icon('trash', 16), 'Delete')], { noTapOpen: true, tapOnlyCloses: true });
+      });
+      var gone = G.DS_SECTIONS.filter(function (sec) { return keep.indexOf(sec.key) < 0; });
+      fillEl(listHost, [
+        rows.length ? h('div', { class: 'ledger dst-list' }, rows)
+          : h('p', { class: 'hint dst-none' }, 'No sections: a day sheet on this template shows what is always on, and + Add a section.'),
+        gone.length ? h('div', { class: 'dst-more' },
+          h('button', { class: 'btn quiet block', type: 'button', style: 'min-height:42px', 'aria-expanded': String(adding),
+            onclick: function () { adding = !adding; paint(); } }, '+ Add a section'),
+          adding ? h('div', { class: 'ds-add-list', role: 'group', 'aria-label': 'Sections to put back' }, gone.map(function (sec) {
+            return h('button', { class: 'ds-tpl-chip', type: 'button',
+              onclick: function () { keep = keep.concat([sec.key]); adding = gone.length > 1; paint(); } }, h('span', { class: 'ds-tpl-w' }, sec.label));
+          })) : null) : null
+      ]);
+    };
+    var del = async function () {
+      if (busy) return;
+      busy = true;
+      var ok = await dsTplSave(tpl.key, null);
+      busy = false;
+      if (!ok) return;
+      toast('Template deleted');
+      leave('');
+    };
+    var paintFoot = function () {
+      fillEl(footHost, asking ? [
+        h('p', { class: 'dst-ask' }, 'Delete ' + tpl.name + '? Day sheets filled in on it keep everything in them.'),
+        h('button', { class: 'btn danger-solid block', type: 'button', onclick: del }, 'Delete template'),
+        h('button', { class: 'btn ghost block', type: 'button', onclick: function () { asking = false; paintFoot(); } }, 'Keep it')
+      ] : [
+        h('button', { class: 'btn primary block', type: 'submit' }, 'Save'),
+        tpl ? h('button', { class: 'btn danger block', type: 'button', onclick: function () { asking = true; paintFoot(); } }, 'Delete template') : null,
+        h('button', { class: 'btn ghost block', type: 'button', onclick: function () { leave(); } }, 'Cancel')
+      ]);
+    };
+    var save = async function (e) {
+      e.preventDefault();
+      if (busy || asking) return;
+      blurActive();
+      var nm = String(name || '').trim();
+      if (!nm) { toast('Name the template'); return; }
+      var list = dsTplList();
+      if (list.some(function (x) { return (!tpl || x.key !== tpl.key) && x.name.toLowerCase() === nm.toLowerCase(); })) {
+        toast('You already have a template called ' + nm);
+        return;
+      }
+      if (!tpl && list.length >= G.DS_TPL_MAX) { toast('You can keep ' + G.DS_TPL_MAX + ' templates. Delete one to make another.'); return; }
+      var key = tpl ? tpl.key : homeId();
+      busy = true;
+      var ok = await dsTplSave(key, { name: nm, sections: keep, at: tpl && tpl.at ? tpl.at : Date.now() });
+      busy = false;
+      if (!ok) return;
+      if (!dsTplList().some(function (x) { return x.key === key; })) { toast('You can keep ' + G.DS_TPL_MAX + ' templates. Delete one to make another.'); return; }
+      toast(tpl ? 'Template saved' : 'Template made');
+      leave(key);
+    };
+    paint();
+    paintFoot();
+    openSheet(function () {
+      return [
+        h('h2', { class: 'sh-title clean' }, title),
+        h('p', { class: 'sh-sub clean' }, 'Name it, then take off the sections this kind of day doesn\u2019t need. A day sheet on it shows the rest, each as + Add.'),
+        h('form', { class: 'sh-form ds-editor dst-form', onsubmit: save, novalidate: true },
+          field('Name', h('input', { class: 'input', type: 'text', value: name, maxlength: G.DS_TPL_NAME_MAX, autocomplete: 'off',
+            placeholder: 'Club show, festival, fly day', oninput: function (e) { name = e.target.value; } })),
+          h('h3', { class: 'ds-sec-h' }, 'Always on'),
+          h('div', { class: 'ledger dst-list' }, G.DS_FIXED.map(function (w) {
+            return h('div', { class: 'row dst-row dst-fixed' }, h('div', { class: 'row-label' }, w),
+              h('span', { class: 'dst-lock', 'aria-hidden': 'true' }, icon('lock', 15)));
+          })),
+          h('h3', { class: 'ds-sec-h' }, 'Sections'),
+          listHost,
+          footHost)
+      ];
+    }, { label: title, cls: 'ds-ed-sheet dst-sheet', onClose: function () {
+      if (left) return;
+      left = true;
+      setTimeout(function () { if (!sheet && after) after(); }, 0);
+    } });
   }
   function venueKey(venue, city) {
     return String(venue || '').trim().toLowerCase() + '|' + String(city || '').trim().toLowerCase();
@@ -42286,7 +42715,7 @@
       people.sort(function (a, b) { return (b.artist ? 1 : 0) - (a.artist ? 1 : 0) || a.name.localeCompare(b.name); });
       if (!(G.num(cur.perHead) > 0) && perIn) {
         var inp = perIn.querySelector ? perIn.querySelector('input') : null;
-        if (inp) inp.value = (Math.round(perHead() * 100) / 100).toLocaleString('en-US', { maximumFractionDigits: 2 });
+        if (inp) inp.value = perHead() ? fmtInput(perHead()) : '0';
       }
       drawList();
     }
@@ -42603,7 +43032,7 @@
         showEl.textContent = money(G.showIncomeTotal(Object.assign({ income: draft }, currentFlags())));
         var c2 = G.calc(cur, { override: { showId: showId, income: draft, flags: currentFlags() } });
         afterEl.textContent = money(c2.net, true);
-        afterEl.className = 'num ' + (G.round(c2.net) < 0 ? 'neg' : 'pos');
+        afterEl.className = 'num ' + (G.cents(c2.net) < 0 ? 'neg' : 'pos');
       }
       var saveBtn = h('button', { class: 'btn primary block', type: 'button' }, 'Save income');
       pressable(saveBtn, function (e) { save(e); });
@@ -42620,9 +43049,9 @@
         if (patch[showId].buyoutTrack) buyoutDbMirror(id, showId, ini.track, patch[showId].buyoutTrack);
         closeSheet();
         var after = G.calc(getTour(id) || t, { override: { showId: showId, income: draft, flags: flagsNow } }).net;
-        var r = G.round(after);
-        if (G.round(before) < 0 && r >= 0 && moneyLead(id)) sendNotify(id, 'green', { net: money(r, true) });
-        if (G.round(before) < 0 && r >= 0) toast('Income saved. You’re in the green.');
+        var r = G.cents(after);
+        if (G.cents(before) < 0 && r >= 0 && moneyLead(id)) sendNotify(id, 'green', { net: money(r, true) });
+        if (G.cents(before) < 0 && r >= 0) toast('Income saved. You’re in the green.');
         else if (r < 0) toast('Income saved. ' + money(-r) + ' to break even.');
         else toast('Income saved. ' + money(r) + ' in the green.');
         render(true);
@@ -42784,8 +43213,7 @@
             if (k === 'guarantee') { gross = G.num(r.income[k]); amountLanded('guarantee'); followGap(); syncWhy(); }
             if (k === 'merch') amountLanded('merch');
             var el = document.getElementById('inc-' + k);
-            if (el) el.value = r.income[k] ? (Math.round(r.income[k] * 100) / 100)
-              .toLocaleString('en-US', { maximumFractionDigits: 2 }) : '';
+            if (el) el.value = r.income[k] ? fmtInput(r.income[k]) : '';
           });
           if (r.miscLabel) {
             miscLabel = r.miscLabel;
@@ -42800,16 +43228,14 @@
           draft.merch = r.income.merch;
           amountLanded('merch');
           var el = document.getElementById('inc-merch');
-          if (el) el.value = (Math.round(r.income.merch * 100) / 100)
-            .toLocaleString('en-US', { maximumFractionDigits: 2 });
+          if (el) el.value = r.income.merch ? fmtInput(r.income.merch) : '0';
         }
         if (r.cardDeposit != null) merchCardDeposit = r.cardDeposit;
         else if (r.cardsBy === 'venue') merchCardDeposit = null;
         if (r.cash != null) {
           merchCash = r.cash;
           var ce = document.getElementById('inc-merch-cash');
-          if (ce) ce.value = r.cash ? (Math.round(r.cash * 100) / 100)
-            .toLocaleString('en-US', { maximumFractionDigits: 2 }) : '';
+          if (ce) ce.value = r.cash ? fmtInput(r.cash) : '';
         }
         updateDeposit();
         if (r.notes.length) {
@@ -45654,14 +46080,19 @@
       .map(function (k) { return { key: k, label: names[k] }; });
   }
   function builtInOf(t) { return { crew: t && t.crew }; }
-  function chargeCats(t) { return G.pnlCatsOf(t, G.studioCategories(t, G.chargeCategoriesFor(builtInOf(t))).concat(addedCats(t))); }
-  function typedCats(t) { return G.pnlCatsOf(t, G.studioCategories(t, G.typedCategoriesFor(builtInOf(t))).concat(addedCats(t))); }
+  function chargeCats(t) { return G.catsOffKept(t, G.pnlCatsOf(t, G.studioCategories(t, G.chargeCategoriesFor(builtInOf(t))).concat(addedCats(t)))); }
+  function typedCats(t) { return G.catsOffKept(t, G.pnlCatsOf(t, G.studioCategories(t, G.typedCategoriesFor(builtInOf(t))).concat(addedCats(t)))); }
   function catName(t, key) {
-    var hit = chargeCats(t).filter(function (c) { return c.key === key; })[0];
+    var same = function (c) { return c.key === key; };
+    var hit = chargeCats(t).filter(same)[0] || (G.isObj(t) && t.catsOff ? catsAllOf(t).filter(same)[0] : null);
     return hit ? hit.label : String(key || '').indexOf('x-') === 0 ? G.extraCatLabel(key) : String(key || '');
   }
+  function catsAllOf(t) { return chargeCats(G.isObj(t) && t.catsOff ? Object.assign({}, t, { catsOff: null }) : t); }
   function pnlNewCat(t, label) {
-    if (!G.pnlCatSet(t)) return null;
+    if (!G.pnlCatSet(t)) {
+      var b = G.isPnlDoc(t) ? null : G.catBackByName(t, label, artistCatNames(t));
+      return b ? { key: b.key, label: b.label, patch: b.patch, back: true } : null;
+    }
     var plain = G.pnlCatPlain(label);
     var now = G.pnlCatsNow(t).filter(function (c) {
       return G.pnlCatPlain(c.label) === plain || (c.key.indexOf('x-') !== 0 && G.pnlCatPlain(G.pnlBuiltInLabel(c.key)) === plain);
@@ -45682,9 +46113,13 @@
       names = names || artistCatNames(t);
       patch[k] = names[k] || G.extraCatLabel(k); n += 1;
     });
-    if (!n) return true;
+    var back = G.catsOffBack(t, keys);
+    if (!n && !back) return true;
     if (!must && S.mode === 'db' && roleKnown(bookId) && !canEditTour(bookId)) return true;
-    return api.update(bookId, { extraCats: patch });
+    var save = {};
+    if (n) save.extraCats = patch;
+    if (back) save.catsOff = back;
+    return api.update(bookId, save);
   }
   async function quietUpdate(id, patch) {
     if (!canWrite()) return false;
@@ -45756,7 +46191,8 @@
         if (!label || !key) { build(); return true; }
         var t = getTour(tourId), made = false;
         var own = pnlNewCat(t, label);
-        if (own) { key = own.key; if (!own.patch) label = own.label; }
+        if (own && own.back && o.saveNew) own = null;
+        if (own) { key = own.key; if (!own.patch || own.back) label = own.label; }
         var clash = (o.all ? o.all() : chargeCats(t)).filter(function (c) {
           return c.key === key || c.label.toLowerCase() === label.toLowerCase() || (c.key === 'crew' && payName(label));
         })[0];
@@ -45765,7 +46201,7 @@
           toast('\u201c' + clash.label + '\u201d can\u2019t be picked here. Pick another category.', 4200);
           return false;
         }
-        if (clash) key = clash.key;
+        if (clash && !(own && own.back && clash.key === own.key)) key = clash.key;
         else {
           var ok;
           if (own && own.patch) ok = await api.update(tourId, own.patch);
@@ -45777,7 +46213,7 @@
           }
           if (!ok) { build(); return false; }
           made = true;
-          toast(o.madeWords ? o.madeWords(label) : catMadeWords(t, label), 4200);
+          toast(own && own.back ? WORDS.catBack(label, catWhere(t)) : o.madeWords ? o.madeWords(label) : catMadeWords(t, label), 4200);
         }
         o.value = key;
         build(made);
@@ -45820,11 +46256,11 @@
         if (!label || !key) { build(); return; }
         var made = false;
         var own = o.book ? pnlNewCat(getTour(o.book), label) : null;
-        if (own) { key = own.key; if (!own.patch) label = own.label; }
+        if (own) { key = own.key; if (!own.patch || own.back) label = own.label; }
         var clash = o.all().filter(function (c) {
           return c.key === key || c.label.toLowerCase() === label.toLowerCase() || (c.key === 'crew' && payName(label));
         })[0];
-        if (clash) { key = clash.key; label = clash.label; }
+        if (clash && !(own && own.back && clash.key === own.key)) { key = clash.key; label = clash.label; }
         else {
           saving = true;
           var ok = await o.saveNew(key, label, own && own.patch);
@@ -45833,7 +46269,7 @@
           made = true;
         }
         build();
-        o.after(key, label, made);
+        o.after(key, label, made, !!(made && own && own.back));
       }
       chips.replaceChildren(h('div', { class: 'rv-newrow' }, inp,
         h('button', { class: 'btn sm primary', type: 'button', onclick: commit }, 'Add'),
@@ -46505,11 +46941,11 @@
         patch.extraCats[key] = label;
         return api.update(tourId, patch);
       },
-      after: function (key, label, made) {
+      after: function (key, label, made, back) {
         if (ticked().length) applyCat(key, label);
         else {
           draw();
-          toast((made ? catMadeWords(getTour(tourId), label) : '\u201c' + label + '\u201d is already a category.') + ' Check charges, then tap it.', 4200);
+          toast((made ? (back ? WORDS.catBack(label, catWhere(getTour(tourId))) : catMadeWords(getTour(tourId), label)) : '\u201c' + label + '\u201d is already a category.') + ' Check charges, then tap it.', 4200);
         }
       }
     });
@@ -48932,7 +49368,7 @@
       figs.forEach(function (f) {
         if (!(f[1] > 0)) return;
         var off = Math.abs(G.num(r.amount) - f[1]);
-        if (off <= Math.max(1, r.av && f[0] === 'card' ? f[1] * 0.01 : 1) && (!best || off < best.off)) best = { off: off, via: f[0] };
+        if (off <= Math.max(1, r.av && f[0] === 'card' ? f[1] * 0.01 : 1) && (!best || off < best.off)) best = { off: off, via: f[0], d: G.num(r.amount) - f[1] };
       });
       return best;
     }
@@ -48954,13 +49390,13 @@
           if (G.num(inc.merch) > 0 && !s.merchReceivedAt && gap >= 0 && gap <= (r.av ? 10 : 30)) {
             var mo = merchOff(r, s), dueM = G.merchDue(s);
             if (mo && (mayMerch || mo.off <= 1)) {
-              hits.push({ kind: 'merch', via: mo.via, tourId: tid, show: s, off: mo.off, gap: gap, waiting: owedBit({ kind: 'merch' }, s), received: s.merchReceived === true,
+              hits.push({ kind: 'merch', via: mo.via, tourId: tid, show: s, off: mo.off, d: mo.d, gap: gap, waiting: owedBit({ kind: 'merch' }, s), received: s.merchReceived === true,
                 who: G.depositPayerFit(r.payer, 'merch'),
                 state: s.merchReceived === true ? 'hand' : s.merchReceived === false ? 'waiting' : 'unmarked' });
             } else if (!mo && r.av && mayMerch && gap >= 1 && gap <= 8 && dueM > 0 && owedBit({ kind: 'merch' }, s) &&
                 r.amount >= dueM * 0.85 - 5 && r.amount <= dueM * 1.35 + 5) {
               hits.push({ kind: 'merch', via: 'card', loose: true, pct: (r.amount - dueM) / dueM, tourId: tid, show: s,
-                off: Math.abs(r.amount - dueM), gap: gap, waiting: true, received: false, state: 'waiting', who: G.depositPayerFit(r.payer, 'merch') });
+                off: Math.abs(r.amount - dueM), d: r.amount - dueM, gap: gap, waiting: true, received: false, state: 'waiting', who: G.depositPayerFit(r.payer, 'merch') });
             }
           }
           var g = G.num(inc.guarantee);
@@ -48978,10 +49414,10 @@
             var bg = null;
             wants.forEach(function (w) {
               var off = Math.abs(r.amount - w[1]);
-              if (w[1] > 0 && off <= Math.max(1, w[1] * 0.01) && (!bg || off < bg.off)) bg = { off: off, via: w[0] };
+              if (w[1] > 0 && off <= Math.max(1, w[1] * 0.01) && (!bg || off < bg.off)) bg = { off: off, via: w[0], d: r.amount - w[1] };
             });
             if (bg && (mayGuar || bg.off <= 1)) {
-              hits.push({ kind: 'guarantee', via: bg.via, tourId: tid, show: s, off: bg.off, gap: Math.abs(gap), waiting: owedBit({ kind: 'guarantee' }, s), received: s.guaranteeReceived === true && !(G.guaranteeOwed(s) > 0),
+              hits.push({ kind: 'guarantee', via: bg.via, tourId: tid, show: s, off: bg.off, d: bg.d, gap: Math.abs(gap), waiting: owedBit({ kind: 'guarantee' }, s), received: s.guaranteeReceived === true && !(G.guaranteeOwed(s) > 0),
                 fit: G.depositFit(r.how, s.guaranteePaidBy),
                 who: G.depositPayerFit(r.payer, 'guarantee'),
                 state: s.guaranteeReceived === false ? 'waiting' : owedNow > 0 ? 'owed' : recDep && bankSaw ? 'part'
@@ -49614,9 +50050,7 @@
               : x.via === 'owed' ? 'what is still owed on the guarantee for ' + w
               : 'the guarantee logged for ' + w + (x.via === 'agent' ? ', less the booking agent\u2019s cut' : ''))) + tourBit;
         };
-        var hitLead = function (x) {
-          return x.rank === 0 ? 'This number matches ' : x.rank === 1 ? 'This number is within 1% of ' : 'This could be ';
-        };
+        var hitLead = function (x) { return G.depositLead(x); };
         var hitTail = function (x) {
           if (x.rank !== 2) return '';
           var pc = Math.round(Math.abs(x.pct) * 1000) / 10;
@@ -49672,7 +50106,7 @@
                 r.busy ? 'Logging\u2026' : 'Log')));
         } else if (hit && ties.length > 1) {
           hitLine = h('div', { class: 'iv-hit' },
-            h('p', { class: 'iv-hit-t' }, (hit.rank === 2 ? 'This could be ' : hitLead(hit)) + 'more than one night you logged. Which one is it?'),
+            h('p', { class: 'iv-hit-t' }, G.depositTieLead(ties) + 'more than one night you logged. Which one is it?'),
             h('div', { class: 'iv-hit-pick' },
               ties.map(function (x) {
                 return h('button', { class: 'btn sm primary', type: 'button', disabled: r.busy || null, onclick: function () { approve(x); } },
@@ -51052,7 +51486,7 @@
     function build() {
       var keys = Object.keys(S.labels).filter(function (k) {
         return k.indexOf('crew:') !== 0 && k.indexOf('alogo:') !== 0 && k.indexOf('artist:') !== 0 && k.indexOf('profile:') !== 0 &&
-          k.indexOf('who:') !== 0 && k.indexOf('offcard:') !== 0 && !homeKey(k);
+          k.indexOf('who:') !== 0 && k.indexOf('offcard:') !== 0 && !homeKey(k) && k !== DS_TPL_DOC;
       }).sort(function (a, b) {
         var an = (S.labels[a].merchant || a).toLowerCase();
         var bn = (S.labels[b].merchant || b).toLowerCase();

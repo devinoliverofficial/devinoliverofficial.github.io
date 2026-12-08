@@ -245,7 +245,7 @@
     if (!crewTwoLines(tour)) return list;
     return list.map(function (c) { return c.key === 'crew' ? { key: 'crew', label: 'Members & Crew' } : c; });
   }
-  function typedCategoriesFor(tour) { return pnlCatsOf(tour, studioCategories(tour, withMemberLabel(tour, TYPED_CATEGORIES)).concat(extraCategories(tour))); }
+  function typedCategoriesFor(tour) { return catsOffKept(tour, pnlCatsOf(tour, studioCategories(tour, withMemberLabel(tour, TYPED_CATEGORIES)).concat(extraCategories(tour)))); }
   function chargeCategoriesFor(tour) { return pnlCatsOf(tour, studioCategories(tour, withMemberLabel(tour, CHARGE_CATEGORIES)).concat(extraCategories(tour))); }
   function slugCategory(label) {
     var s = String(label == null ? '' : label).toLowerCase()
@@ -277,16 +277,16 @@
   }
   var round = function (n) { return Math.round(n); };
   var NF = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 });
-  function money(n, sign) {
-    var r = round(num(n));
-    var s = '$' + NF.format(Math.abs(r));
-    if (r < 0) return '-' + s;
-    return sign && r > 0 ? '+' + s : s;
-  }
   var NF2 = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  function money(n, sign) {
+    var c = Math.round(num(n) * 100), a = Math.abs(c);
+    var s = '$' + (a % 100 ? NF2.format(a / 100) : NF.format(a / 100));
+    if (c < 0) return '-' + s;
+    return sign && c > 0 ? '+' + s : s;
+  }
   function moneyCents(n) {
-    var v = num(n), s = NF2.format(Math.abs(v));
-    return (v < 0 && s !== '0.00' ? '-' : '') + '$' + s;
+    var c = Math.round(num(n) * 100);
+    return (c < 0 ? '-' : '') + '$' + NF2.format(Math.abs(c) / 100);
   }
   var ROLLOVER_HOURS = 5;
   function pad(n) { return String(n).length < 2 ? '0' + n : String(n); }
@@ -966,6 +966,16 @@
     if (fa !== fb) return fb - fa;
     if (a.waiting !== b.waiting) return a.waiting ? -1 : 1;
     return a.rank === 2 ? a.off - b.off : a.gap - b.gap;
+  }
+  function depositLead(hit) {
+    var x = isObj(hit) ? hit : {}, d = cents(x.d);
+    if (x.rank === 0) return d ? 'This number is ' + money(Math.abs(d)) + (d < 0 ? ' under ' : ' over ') : 'This number matches ';
+    return x.rank === 1 ? 'This number is within 1% of ' : 'This could be ';
+  }
+  function depositTieLead(list) {
+    var all = (list || []).filter(isObj), x = all[0] || {};
+    if (x.rank === 0 && all.some(function (h) { return cents(h.d) !== 0; })) return 'This number is within $1 of ';
+    return depositLead(x);
   }
   function depositTies(hits) {
     var list = (hits || []).slice().sort(depositHitOrder);
@@ -2395,6 +2405,7 @@
     if (Object.keys(p).length) out.pnl = p;
     var name = pnlBookName(o.name), from = parseDay(o.from) ? o.from : null, to = parseDay(o.to) ? o.to : null;
     if (name !== pnlBookName(was.name)) out.name = name;
+    if (o.pnlFor !== undefined && !String(was.artist || '').trim() && pnlForName(o.pnlFor) !== pnlFor(was)) out.pnlFor = pnlForName(o.pnlFor);
     if (from !== (parseDay(was.pnlFrom) ? was.pnlFrom : null)) out.pnlFrom = from;
     if (to !== (parseDay(was.pnlTo) ? was.pnlTo : null)) out.pnlTo = to;
     return out;
@@ -2404,6 +2415,7 @@
     patch = isObj(patch) ? patch : {};
     var same = function (x, y) { return JSON.stringify(x === undefined ? null : x) === JSON.stringify(y === undefined ? null : y); };
     if ('name' in patch && pnlBookName(was.name) !== pnlBookName(now.name)) return true;
+    if ('pnlFor' in patch && pnlFor(was) !== pnlFor(now)) return true;
     var day = function (v) { return parseDay(v) ? v : null; };
     if ('pnlFrom' in patch && day(was.pnlFrom) !== day(now.pnlFrom)) return true;
     if ('pnlTo' in patch && day(was.pnlTo) !== day(now.pnlTo)) return true;
@@ -2522,6 +2534,60 @@
     if ('onTours' in inner && pnlOnTours(t) !== (inner.onTours === true)) return false;
     return true;
   }
+  var PNL_FOR_MAX = 40;
+  function pnlForSame(a, b) {
+    var k = function (x) { return String(x == null ? '' : x).toLowerCase().replace(/\s+/g, ''); };
+    return !!k(a) && k(a) === k(b);
+  }
+  function pnlForName(v) {
+    var n = pnlWord(v, PNL_FOR_MAX);
+    return pnlForSame(n, 'No artist') || pnlForSame(n, 'No artist yet') ? '' : n;
+  }
+  function pnlFor(t) {
+    return isPnlDoc(t) && !String(t.artist || '').trim() && typeof t.pnlFor === 'string' ? pnlForName(t.pnlFor) : '';
+  }
+  function pnlTabOf(x) {
+    var t = Array.isArray(x) ? x[1] : x, a = isObj(t) ? String(t.artist || '').trim() : '';
+    if (a) return { kind: 'artist', name: a, key: a.toLowerCase() };
+    var f = pnlFor(t);
+    return f ? { kind: 'for', name: f, key: f.toLowerCase() } : { kind: 'none', name: '', key: '' };
+  }
+  function pnlForTabs(rows, spell) {
+    var list = Array.isArray(rows) ? rows : [], first = {}, by = {}, out = [];
+    var at = function (t) { return isObj(t) && typeof t.createdAt === 'number' && isFinite(t.createdAt) ? t.createdAt : Infinity; };
+    list.concat(Array.isArray(spell) ? spell : []).forEach(function (x) {
+      var t = Array.isArray(x) ? x[1] : x, f = pnlFor(t), k = f.toLowerCase();
+      if (f && (!first[k] || at(t) < first[k].at)) first[k] = { name: f, at: at(t) };
+    });
+    list.forEach(function (x) {
+      var k = pnlFor(Array.isArray(x) ? x[1] : x).toLowerCase();
+      if (!k) return;
+      if (!by[k]) out.push(by[k] = { key: k, name: first[k].name, n: 0 });
+      by[k].n += 1;
+    });
+    return out.sort(function (a, b) { return a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }) || a.name.localeCompare(b.name); });
+  }
+  function pnlTabsShow(rows) {
+    var seen = {}, n = 0, named = false;
+    (Array.isArray(rows) ? rows : []).forEach(function (x) {
+      var tab = pnlTabOf(x), k = tab.kind === 'none' ? '\u0000' : tab.key;
+      if (tab.kind === 'for') named = true;
+      if (!seen[k]) { seen[k] = true; n += 1; }
+    });
+    return named && n >= 2;
+  }
+  function pnlForCheck(v, artists, fixed, others) {
+    var name = pnlForName(v);
+    if (!name) return '';
+    var find = function (list) { return (Array.isArray(list) ? list : []).filter(function (a) { return pnlForSame(a, name); })[0]; };
+    var hit = find(artists);
+    if (hit) return String(hit).trim() + ' is one of your artists.' + (fixed ? '' : ' Pick it above.');
+    hit = find(others);
+    return hit ? String(hit).trim() + ' is an artist here. Use another name.' : '';
+  }
+  function pnlForLanded(t, patch) {
+    return !(isObj(patch) && 'pnlFor' in patch) || pnlFor(t) === pnlForName(patch.pnlFor);
+  }
   function pnlDatesClean(list) {
     var seen = {};
     return (Array.isArray(list) ? list : []).filter(function (d) {
@@ -2625,6 +2691,8 @@
       setupDone: true, setupStep: 5, pnl: nums,
       expenses: emptyExpenses(), commission: emptyCommission(), crew: {}, debts: {}, shows: {}, extras: {}, charges: {}, imports: {}, extraCats: cats };
     if (o.artistId) doc.artistId = String(o.artistId);
+    var tab = doc.artist ? '' : pnlForName(o.pnlFor);
+    if (tab) doc.pnlFor = tab;
     if (p.from) doc.pnlFrom = p.from;
     if (p.to) doc.pnlTo = p.to;
     return doc;
@@ -2853,10 +2921,28 @@
     if (!isPnlBook(t)) return null;
     var me = pnlCatsNow(t).filter(function (c) { return c.key === key; })[0];
     if (!me) return null;
+    var patch = pnlCatBase(t);
+    patch.pnl.cats[key] = null;
+    return catDeleteSteps(t, key, me.label, patch);
+  }
+  function catDeleteSteps(t, key, label, patch, o) {
+    o = isObj(o) ? o : {};
+    var book = o.book === true;
     var line = function (l) { return l === 'members' ? 'crew' : l; };
     var counts = { hand: 0, part: 0, cards: 0, whole: 0, statements: 0, owed: 0, people: 0, cardParts: 0, projection: 0 };
-    var patch = pnlCatBase(t), cards = [], gone = {}, more = false;
-    patch.pnl.cats[key] = null;
+    var sums = { hand: 0, part: 0, cards: 0, whole: 0, statements: 0, owed: 0, cardParts: 0 };
+    if (book) { counts.cash = 0; sums.cash = 0; }
+    var stays = book ? { statements: { n: 0, sum: 0 }, firstFeed: { n: 0, sum: 0 }, other: { n: 0, sum: 0 }, finished: { n: 0, sum: 0, books: [] } } : null;
+    var doneOn = function (cid) {
+      var out = [];
+      (Array.isArray(o.books) ? o.books : []).forEach(function (e) {
+        var bid = Array.isArray(e) && e[0] != null ? String(e[0]) : null, d = Array.isArray(e) ? e[1] : null;
+        if (!bid || !isObj(d) || d === t || bid === String(o.id) || !tourFinished(d)) return;
+        if (((isObj(d.charges) && isObj(d.charges[cid])) || (isObj(d.cardAway) && d.cardAway[cid] != null)) && out.indexOf(bid) < 0) out.push(bid);
+      });
+      return out;
+    };
+    var cards = [], gone = {}, more = false;
     var raw = pnlBudsOf(t), kept = raw && isObj(raw.tags) ? raw.tags : null, tags = {};
     var untag = function (ref) { if (kept && pnlHas(kept, ref) && kept[ref] != null) tags[ref] = null; };
     var put = function (coll, id, v, quiet) { patch[coll] = patch[coll] || {}; patch[coll][id] = v; if (!quiet) more = true; };
@@ -2873,6 +2959,11 @@
       });
     }
     var imports = isObj(t.imports) ? t.imports : {};
+    var typed = function (x) {
+      if (x.manual) return true;
+      if (!book) return false;
+      return !(x.importId && isObj(imports[x.importId])) && !(/^[py]./.test(String(x.id)) && !x.byUser);
+    };
     [['charges', 'c'], ['cashLog', 'k']].forEach(function (pair) {
       var coll = pair[0], kind = pair[1];
       rows(t[coll]).forEach(function (x) {
@@ -2881,16 +2972,31 @@
         parts.forEach(function (q) { if (line(q.line) === key) { mine += num(q.amount); here = true; } else elsewhere = true; });
         if (!filed && !here) return;
         var ref = kind + ':' + x.id;
-        if (coll === 'charges' && !x.manual) {
+        if (coll === 'charges' && !typed(x)) {
           if (!here) { if (filed && key !== 'crew') put('charges', x.id, { category: 'crew' }, true); return; }
-          var imp = x.importId && isObj(imports[x.importId]) ? imports[x.importId] : null;
-          var feed = /^p/.test(String(x.id)) && (imp ? String(imp.source || '') === 'Card feed' : /^cards-/.test(String(x.importId || '')));
-          if (feed) { cards.push(x.id); if (elsewhere) counts.whole += 1; else counts.cards += 1; }
-          else { put('charges', x.id, null); counts.statements += 1; }
+          var imp = x.importId && isObj(imports[x.importId]) ? imports[x.importId] : null, src = imp ? String(imp.source || '') : '';
+          var feed = /^p/.test(String(x.id)) && (imp ? src === 'Card feed' : /^cards-/.test(String(x.importId || '')));
+          if (book) {
+            var done = feed ? doneOn(String(x.id)) : [];
+            var st = done.length ? 'finished' : feed ? null : src === 'csv' || src === 'pdf' || src === 'image' ? 'statements'
+              : /^y./.test(String(x.id)) || src === 'YNAB' ? 'firstFeed' : 'other';
+            if (st) {
+              stays[st].n += 1; stays[st].sum += num(x.amount);
+              done.forEach(function (b) { if (stays.finished.books.indexOf(b) < 0) stays.finished.books.push(b); });
+              return;
+            }
+          }
+          if (feed) { cards.push(x.id); if (elsewhere) { counts.whole += 1; sums.whole += num(x.amount); } else { counts.cards += 1; sums.cards += num(x.amount); } }
+          else { put('charges', x.id, null); counts.statements += 1; sums.statements += num(x.amount); }
           untag(ref);
           return;
         }
-        if (!elsewhere) { put(coll, x.id, null); counts.hand += 1; untag(ref); return; }
+        if (!elsewhere) {
+          put(coll, x.id, null);
+          if (book && coll === 'cashLog') { counts.cash += 1; sums.cash += num(x.amount); } else { counts.hand += 1; sums.hand += num(x.amount); }
+          untag(ref);
+          return;
+        }
         var keep = {}, sp = crewSplitOf(x), drop = {};
         if (sp) Object.keys(sp).forEach(function (cid) {
           var p = isObj(t.crew) && isObj(t.crew[cid]) ? t.crew[cid] : null;
@@ -2900,24 +3006,24 @@
         if (mine > 0.004) keep.amount = round((num(x.amount) - mine) * 100) / 100;
         if (filed && key !== 'crew') keep.category = 'crew';
         if (Object.keys(keep).length) put(coll, x.id, keep, !(mine > 0.004));
-        if (mine > 0.004) counts.part += 1;
+        if (mine > 0.004) { counts.part += 1; sums.part += mine; }
       });
     });
     pnlOwedRows(t).forEach(function (x) {
       if (line(chargeLine(t, x)) !== key && x.category !== key) return;
-      put('pnlOwed', x.id, null); counts.owed += 1; untag('o:' + x.id);
+      put('pnlOwed', x.id, null); counts.owed += 1; sums.owed += num(x.amount); untag('o:' + x.id);
     });
     var exp = isObj(t.expenses) && isObj(t.expenses[key]) ? t.expenses[key] : null;
     if (exp) {
       var typed = num(exp.paid) !== 0, plan = !people && num(exp.projected) > 0;
-      if (typed) counts.hand += 1;
+      if (typed) { counts.hand += 1; sums.hand += num(exp.paid); }
       if (plan) counts.projection = cents(exp.projected);
       if (typed || exp.projected != null) put('expenses', key, null, !typed && !plan);
     }
     if (isObj(t.projLog) && t.projLog[key] != null) put('projLog', key, null, true);
     var dl = isObj(t.doneLines) ? t.doneLines : {};
     (key === 'crew' ? ['crew', 'members'] : [key]).forEach(function (k) { if (dl[k] != null) put('doneLines', k, null, true); });
-    if (key === DAY_BY_DAY) rows(t.extras).forEach(function (x) { put('extras', x.id, null); counts.hand += 1; });
+    if (key === DAY_BY_DAY) rows(t.extras).forEach(function (x) { put('extras', x.id, null); counts.hand += 1; sums.hand += num(x.amount); });
     cardDebts(t).forEach(function (card) {
       var bd = isObj(card.breakdown) ? card.breakdown : {};
       if (num(bd[key]) === 0 || !isObj(t.debts) || !isObj(t.debts[card.id])) return;
@@ -2925,6 +3031,7 @@
       b[key] = null;
       put('debts', card.id, { breakdown: b });
       counts.cardParts += 1;
+      sums.cardParts += num(bd[key]);
     });
     Object.keys(gone).forEach(function (cid) {
       put('crew', cid, null);
@@ -2933,7 +3040,89 @@
       if (isObj(t.pnl.who) && t.pnl.who[cid] != null) { patch.pnl.who = patch.pnl.who || {}; patch.pnl.who[cid] = null; }
     });
     if (Object.keys(tags).length) patch.pnlBuds = { tags: tags };
-    return { patch: patch, cards: cards, counts: counts, label: me.label, empty: !more && !cards.length };
+    Object.keys(sums).forEach(function (k) { sums[k] = cents(sums[k]); });
+    if (!book) return { patch: patch, cards: cards, counts: counts, sums: sums, label: label, empty: !more && !cards.length };
+    var blocked = false;
+    Object.keys(stays).forEach(function (k) { stays[k].sum = cents(stays[k].sum); if (stays[k].n > 0) blocked = true; });
+    return { patch: patch, cards: cards, counts: counts, sums: sums, label: label, empty: !more && !cards.length && !blocked, stays: stays, blocked: blocked };
+  }
+  var CAT_KEEP = { crew: true, members: true, commission: true, offdebt: true, reimbursements: true, merchTips: true, dayByDay: true };
+  function catsOffOf(t) {
+    var src = isObj(t) && !isPnlDoc(t) && isObj(t.catsOff) ? t.catsOff : null, out = {};
+    if (!src) return out;
+    Object.keys(src).forEach(function (k) { if ((src[k] === true || isObj(src[k])) && !CAT_KEEP[k] && !isDerived(k)) out[k] = true; });
+    return out;
+  }
+  function catsHeld(t) {
+    var out = catsUsed(t);
+    Object.keys(cardPaidDetail(t)).forEach(function (k) { out[k] = true; });
+    return out;
+  }
+  function catsOffKept(t, list) {
+    var off = catsOffOf(t);
+    if (!Object.keys(off).length) return list || [];
+    var held = catsHeld(t);
+    return (list || []).filter(function (c) { return !isObj(c) || !off[c.key] || held[c.key]; });
+  }
+  function catSlides(t, may) {
+    var out = {};
+    if (!may || !isObj(t) || isPnlDoc(t) || tourFinished(t)) return out;
+    var linked = cardDebts(t).some(function (d) { return isObj(d.feed); }), rest = cardPaidDetail(t);
+    var miscPart = cardDebts(t).some(function (d) { return !isObj(d.feed) && isObj(d.breakdown) && num(d.breakdown.misc) !== 0; });
+    typedCategoriesFor(t).forEach(function (c) {
+      var k = c.key;
+      if (typeof k !== 'string' || CAT_KEEP[k] || isDerived(k) || (k === 'card' && linked) || (k === 'misc' && miscPart)) return;
+      if ((rest[k] || []).some(function (r) { return r.leftover; })) return;
+      out[k] = { del: true, edit: k.indexOf('x-') === 0 };
+    });
+    return out;
+  }
+  function catDeleteOk(t, key) { return typeof key === 'string' && !!catSlides(t, true)[key]; }
+  function catRowActs(t, key, may) { return catSlides(t, may)[key] || { del: false, edit: false }; }
+  function catDeleteAll(t, key, o) {
+    if (isPnlBook(t)) return pnlCatDeleteAll(t, key);
+    if (!catDeleteOk(t, key)) return null;
+    o = isObj(o) ? o : {};
+    var me = typedCategoriesFor(t).filter(function (c) { return c.key === key; })[0];
+    var patch = { catsOff: {} };
+    patch.catsOff[key] = { at: typeof o.now === 'number' && isFinite(o.now) ? o.now : Date.now() };
+    var r = catDeleteSteps(t, key, me.label, patch, { book: true, id: o.id, books: o.books });
+    r.counts.away = 0; r.sums.away = 0;
+    (Array.isArray(o.during) ? o.during : []).forEach(function (g) {
+      ['charges', 'cash'].forEach(function (k) {
+        (isObj(g) && Array.isArray(g[k]) ? g[k] : []).forEach(function (x) {
+          if (!isObj(x) || x.category !== key) return;
+          r.counts.away += 1; r.sums.away += num(x.amount);
+        });
+      });
+    });
+    r.sums.away = cents(r.sums.away);
+    return r;
+  }
+  function catBackByName(t, label, names) {
+    var off = catsOffOf(t), keys = Object.keys(off), plain = pnlCatPlain(label), slug = slugCategory(label);
+    if (!keys.length || !plain) return null;
+    var own = extraCatNames(t), given = isObj(names) ? names : {}, hit = null;
+    keys.forEach(function (k) {
+      if (hit) return;
+      var added = k.indexOf('x-') === 0;
+      var nm = added ? own[k] || (typeof given[k] === 'string' && given[k].trim().slice(0, 30)) || extraCatLabel(k)
+        : k === 'studio' && isStudioDoc(t) ? 'Studio rental' : pnlBuiltInLabel(k);
+      if (k === slug || pnlCatPlain(nm) === plain || (!added && pnlCatPlain(pnlBuiltInLabel(k)) === plain)) hit = { key: k, label: nm };
+    });
+    if (!hit) return null;
+    var patch = { catsOff: {} };
+    patch.catsOff[hit.key] = null;
+    return { key: hit.key, label: hit.label, patch: patch };
+  }
+  function catsOffBack(t, keys) {
+    var off = catsOffOf(t), out = null;
+    [].concat(keys == null ? [] : keys).forEach(function (k) { if (typeof k === 'string' && off[k]) { out = out || {}; out[k] = null; } });
+    return out;
+  }
+  function pnlRowDeleteOk(t, who) {
+    var w = isObj(who) ? who : {};
+    return isPnlDoc(t) && !t.deletedAt && !tourFinished(t) && w.canEdit === true && w.mayDelete === true;
   }
   function pnlMerge(a, b) {
     if (!isObj(a) || !isObj(b)) return isObj(b) ? JSON.parse(JSON.stringify(b)) : b;
@@ -2947,11 +3136,11 @@
     var cc = c || calc(t);
     var list = (cc.otherRows || []).filter(function (x) { return isObj(x) && x.kind === 'advance'; });
     var total = cents(list.reduce(function (n, x) { return n + num(x.amount); }, 0)), out = cents(cc.out);
-    return { total: total, out: out, left: cents(total - out), over: round(out) - round(total) > 0 ? cents(out - total) : 0, list: list };
+    return { total: total, out: out, left: cents(total - out), over: cents(out - total) > 0 ? cents(out - total) : 0, list: list };
   }
   function pnlAdvanceWords(a) {
     return 'Advance ' + money(a.total) + ' · Spent ' + money(a.out) + ' · ' +
-      (a.over > 0 ? 'Over by ' + money(round(a.out) - round(a.total)) : money(Math.max(0, round(a.total) - round(a.out))) + ' left');
+      (a.over > 0 ? 'Over by ' + money(a.over) : money(Math.max(0, a.left)) + ' left');
   }
   var PNL_BUD_KEY = /^b-[a-z0-9]{1,30}$/;
   var PNL_BUD_NAME_MAX = PNL_CAT_NAME_MAX;
@@ -3097,13 +3286,13 @@
       });
     });
     out.none = cents(out.total - out.list.reduce(function (n, m) { return n + m.spent; }, 0));
-    var whole = footTo(out.list.map(function (m) { return m.spent; }).concat([out.none]), out.total, 1);
+    var whole = footTo(out.list.map(function (m) { return m.spent; }).concat([out.none]), out.total, 0.01);
     out.list.forEach(function (m, i) {
       m.shown = whole[i];
-      var gw = footTo(m.groups.map(function (g) { return g.amount; }), m.shown, 1);
+      var gw = footTo(m.groups.map(function (g) { return g.amount; }), m.shown, 0.01);
       m.groups.forEach(function (g, j) {
         g.shown = gw[j];
-        var rw = footTo(g.rows.map(function (r) { return r.amount; }), g.shown, 1);
+        var rw = footTo(g.rows.map(function (r) { return r.amount; }), g.shown, 0.01);
         g.rows.forEach(function (r, k) { r.shown = rw[k]; });
       });
     });
@@ -3113,9 +3302,9 @@
   function pnlBudOne(m, key) { return ((m && m.list) || []).filter(function (b) { return b.key === key; })[0] || null; }
   function pnlBudSay(n) { return Math.abs(round(num(n))) >= 1 ? money(n) : moneyCents(n); }
   function pnlBudLeft(m) {
-    var spent = round(num(m.shown)) + round(num(m.toPay)), plan = round(num(m.plan)), exact = cents(num(m.plan) - num(m.spent) - num(m.toPay));
-    if (exact < 0) return { text: 'Over by ' + (spent - plan >= 1 ? money(spent - plan) : moneyCents(-exact)), over: true };
-    return { text: (plan - spent >= 0 ? money(plan - spent) : moneyCents(exact)) + ' left', over: false };
+    var exact = cents(num(m.plan) - num(m.spent) - num(m.toPay));
+    if (exact < 0) return { text: 'Over by ' + money(-exact), over: true };
+    return { text: money(exact) + ' left', over: false };
   }
   function pnlBudRowWords(m) {
     var bits = [], over = false, owe = num(m.toPay) > 0.004;
@@ -3194,10 +3383,9 @@
       var owed = [], after = [];
       b.groups.forEach(function (g) { g.owed.forEach(function (x) { owed.push({ x: x, label: g.label }); }); });
       if (owed.length) {
-        var owedShown = footTo(owed.map(function (o) { return o.x.amount; }), b.owed, 1);
         after.push({ label: 'Not paid yet', amount: b.owed, hint: '', say: money(b.owed) });
-        owed.forEach(function (o, i) {
-          after.push({ label: o.x.name, amount: o.x.amount, hint: o.label + ' · Not paid yet', say: money(owedShown[i]), under: true });
+        owed.forEach(function (o) {
+          after.push({ label: o.x.name, amount: o.x.amount, hint: o.label + ' · Not paid yet', say: money(o.x.amount), under: true });
           row([o.label, '', o.x.name, 'Not paid yet', o.x.amount]);
         });
         row(['Not paid yet', '', 'Total', '', b.owed], true);
@@ -3456,7 +3644,7 @@
     if (p.per !== 'day' && p.per !== 'week') { var f = cents(num(p.pay)); return { per: 'other', rate: 0, pay: f, planned: f, flat: false }; }
     var planned = cents(crewPay(t, { per: p.per, rate: num(p.rate), pay: 0 }));
     var want = cents(num(p.total) > 0 ? num(p.total) : num(p.days) > 0 ? num(p.rate) * num(p.days) / (p.per === 'week' ? 7 : 1) : 0);
-    if (want > 0 && Math.abs(want - planned) > 0.5) return { per: 'other', rate: 0, pay: want, planned: want, flat: true };
+    if (want > 0 && Math.abs(want - planned) > 0.004) return { per: 'other', rate: 0, pay: want, planned: want, flat: true };
     return { per: p.per, rate: num(p.rate), pay: 0, planned: planned, flat: false };
   }
   function pnlUploadModel(t, out) {
@@ -3806,6 +3994,7 @@
     if (!p) return null;
     var out = {}, inner = {}, same = function (x, y) { return JSON.stringify(x) === JSON.stringify(y); };
     if (p.name !== pnlBookName(was.name)) out.name = p.name;
+    if (isObj(o) && o.pnlFor !== undefined && !String(was.artist || '').trim() && pnlForName(o.pnlFor) !== pnlFor(was)) out.pnlFor = pnlForName(o.pnlFor);
     var had = pnlEnds(was);
     if (p.from !== had.from) out.pnlFrom = p.from || null;
     if (p.to !== had.to) out.pnlTo = p.to || null;
@@ -3845,6 +4034,7 @@
     patch = isObj(patch) ? patch : {};
     var day = function (v) { return parseDay(v) ? v : null; }, same = function (x, y) { return JSON.stringify(x) === JSON.stringify(y); };
     if ('name' in patch && pnlBookName(was.name) !== pnlBookName(now.name)) return true;
+    if ('pnlFor' in patch && pnlFor(was) !== pnlFor(now)) return true;
     if ('pnlFrom' in patch && day(was.pnlFrom) !== day(now.pnlFrom)) return true;
     if ('pnlTo' in patch && day(was.pnlTo) !== day(now.pnlTo)) return true;
     var inner = isObj(patch.pnl) ? patch.pnl : {};
@@ -3862,6 +4052,7 @@
     var day = function (v) { return typeof v === 'string' && parseDay(v) ? v : ''; };
     if (pnlBookName(o.name) !== pnlBookName(was.name)) return true;
     if (o.group !== undefined && pnlGroupName(o.group) !== pnlGroup(was)) return true;
+    if (o.pnlFor !== undefined && !String(was.artist || '').trim() && pnlForName(o.pnlFor) !== pnlFor(was)) return true;
     if (type === 'studio') {
       var seen = {}, picked = (Array.isArray(o.dates) ? o.dates : []).filter(function (d) {
         if (!day(d) || seen[d]) return false;
@@ -4316,13 +4507,13 @@
   }
   function stateOf(c) {
     if (c.out === 0 && c.income === 0) return 'idle';
-    return round(c.net) < 0 ? 'red' : 'green';
+    return cents(c.net) < 0 ? 'red' : 'green';
   }
   function caption(c) {
     var st = stateOf(c);
     if (st === 'idle') return 'Add what the tour costs to start';
     if (st === 'red') return 'to break even';
-    return round(c.net) > 0 ? 'in the green' : 'right at break even';
+    return cents(c.net) > 0 ? 'in the green' : 'right at break even';
   }
   function spentOf(c) {
     var paid = c.lines.reduce(function (t, l) { return isDerived(l.key) ? t : t + num(l.paid); }, 0);
@@ -4415,7 +4606,7 @@
     var after = calc(tour, same).net;
     var without = calc(stripEvent(tour, last), same).net;
     var delta = after - without;
-    if (round(delta) === 0) return null;
+    if (cents(delta) === 0) return null;
     return { delta: delta, label: last.label, kind: last.kind };
   }
   function stripEvent(tour, ev) {
@@ -4719,6 +4910,99 @@
         value: String(r.value == null ? '' : r.value).trim().slice(0, 80)
       } : null;
     }).filter(function (r) { return r && (r.label || r.value); }).slice(0, 12);
+  }
+  var DS_FIXED = ['Date', 'City', 'Venue', 'Venue address', 'Venue phone', 'Wifi', 'Wifi password', 'Parking'];
+  var DS_SECTIONS = [
+    { key: 'lobbyCall', label: 'Lobby call', add: '+ Add lobby call', name: 'lobby call', keys: ['lobbyCall'], head: 'Schedule' },
+    { key: 'loadIn', label: 'Load in', add: '+ Add load in', name: 'load in', keys: ['loadIn', 'loadInEnd'], head: 'Schedule' },
+    { key: 'soundchecks', label: 'Soundchecks', add: '+ Add a band\u2019s soundcheck', name: 'soundchecks', keys: ['soundchecks'], head: 'Schedule', list: true },
+    { key: 'vip', label: 'VIP', add: '+ Add a band\u2019s VIP', name: 'VIP', keys: ['vipTimes', 'vip'], head: 'Schedule', list: true },
+    { key: 'vipEarly', label: 'Early VIP entry', add: '+ Add early VIP entry', name: 'early VIP entry', keys: ['vipEarly'], head: 'Schedule' },
+    { key: 'lastCall', label: 'Last call for guest list', add: '+ Add last call', name: 'last call', keys: ['lastCall'], head: 'Schedule' },
+    { key: 'doors', label: 'Doors', add: '+ Add doors', name: 'doors', keys: ['doors'], head: 'Schedule' },
+    { key: 'setTimes', label: 'Set times', add: '+ Add a band\u2019s set time', name: 'set times', keys: ['setTimes'], head: 'Schedule', list: true },
+    { key: 'loadOut', label: 'Load out', add: '+ Add load out', name: 'load out', keys: ['loadOut'], head: 'Schedule' },
+    { key: 'driveNext', label: 'Drive time to next venue', add: '+ Add drive time', name: 'drive time', keys: ['driveNext'], head: 'Schedule' },
+    { key: 'busCall', label: 'Bus call', add: '+ Add bus call', name: 'bus call', keys: ['busCall'], head: 'Bus Check' },
+    { key: 'amenities', label: 'Amenities', add: '+ Add amenities', name: 'amenities',
+      keys: DS_AMENITIES.map(function (a) { return a[0]; }), head: 'Amenities' },
+    { key: 'extras', label: 'More from the sheet', add: '+ Add a line', name: 'more from the sheet', keys: ['extras'], head: 'More from the sheet', list: true }
+  ];
+  var DS_SEC = {};
+  DS_SECTIONS.forEach(function (s) { DS_SEC[s.key] = s; });
+  var DS_TPL_NAME_MAX = 40, DS_TPL_MAX = 20;
+  function dsBlank(v) { return !String(v == null ? '' : v).trim(); }
+  function dsRowsHold(v) {
+    return (Array.isArray(v) ? v : []).some(function (r) {
+      return isObj(r) && (!dsBlank(r.band) || !dsBlank(r.time) || !dsBlank(r.end));
+    });
+  }
+  function dsSecHolds(key, sheet) {
+    var sec = DS_SEC[key], d = isObj(sheet) ? sheet : {};
+    if (!sec) return false;
+    if (key === 'soundchecks' || key === 'setTimes') return dsRowsHold(d[key]);
+    if (key === 'vip') return dsRowsHold(d.vipTimes) || (vipOld(d) && !dsBlank(d.vip));
+    if (key === 'amenities') return DS_AMENITIES.some(function (a) { return d[a[0]] === 'yes' || d[a[0]] === 'no'; });
+    if (key === 'extras') return dsExtras(d.extras).length > 0;
+    return sec.keys.some(function (k) { return !dsBlank(d[k]); });
+  }
+  function dsTplKeyOk(k) { return typeof k === 'string' && /^[A-Za-z0-9_-]{1,40}$/.test(k); }
+  function dsTplClean(t) {
+    if (!isObj(t)) return null;
+    var name = typeof t.name === 'string' ? t.name.trim() : '';
+    if (!name || name.length > DS_TPL_NAME_MAX) return null;
+    var want = {};
+    (Array.isArray(t.sections) ? t.sections : []).forEach(function (k) { if (typeof k === 'string' && DS_SEC[k]) want[k] = true; });
+    var at = Number(t.at);
+    return { name: name, sections: DS_SECTIONS.filter(function (s) { return want[s.key]; }).map(function (s) { return s.key; }),
+      at: isFinite(at) && at > 0 ? Math.round(at) : 0 };
+  }
+  function dsTemplates(doc) {
+    var list = isObj(doc) && isObj(doc.list) ? doc.list : {}, out = [];
+    Object.keys(list).forEach(function (k) {
+      var t = dsTplKeyOk(k) ? dsTplClean(list[k]) : null;
+      if (t) out.push({ key: k, name: t.name, sections: t.sections, at: t.at });
+    });
+    out.sort(function (a, b) { return a.at - b.at || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0); });
+    return out.slice(0, DS_TPL_MAX);
+  }
+  function dsTplPut(doc, key, tpl) {
+    var src = isObj(doc) && isObj(doc.list) ? doc.list : {}, list = {};
+    Object.keys(src).forEach(function (k) { list[k] = src[k]; });
+    var t = tpl === null ? null : dsTplClean(tpl);
+    if (tpl === null) delete list[key];
+    else if (t && dsTplKeyOk(key)) {
+      var was = isObj(src[key]) ? src[key] : null;
+      var others = Object.keys(src).filter(function (k) { return k !== key && dsTplKeyOk(k) && dsTplClean(src[k]); }).length;
+      if ((was && dsTplClean(was)) || others < DS_TPL_MAX) {
+        var unknown = (was && Array.isArray(was.sections) ? was.sections : []).filter(function (k, i, a) {
+          return typeof k === 'string' && !DS_SEC[k] && a.indexOf(k) === i;
+        });
+        list[key] = Object.assign({}, was || {}, { name: t.name, sections: t.sections.concat(unknown), at: t.at });
+      }
+    }
+    return Object.assign({}, isObj(doc) ? doc : {}, { kind: 'dsTemplates', list: list });
+  }
+  function dsSheetTpl(sheet, templates) {
+    var k = isObj(sheet) && typeof sheet.template === 'string' ? sheet.template : '';
+    return (k && (Array.isArray(templates) ? templates : []).filter(function (t) { return t && t.key === k; })[0]) || null;
+  }
+  function dsSecsShown(sheet, tplSections, more, holds) {
+    var has = typeof holds === 'function' ? holds : function (k) { return dsSecHolds(k, sheet); };
+    if (!Array.isArray(tplSections)) return DS_SECTIONS.map(function (s) { return s.key; });
+    var inTpl = {};
+    tplSections.forEach(function (k) { inTpl[k] = true; });
+    return DS_SECTIONS.filter(function (s) { return inTpl[s.key] || !!(isObj(more) && more[s.key]) || !!has(s.key); })
+      .map(function (s) { return s.key; });
+  }
+  function dsAnnounced(sheet) {
+    var d = isObj(sheet) ? sheet : {};
+    return Object.keys(d).some(function (k) {
+      if (k === 'postedAt' || k === 'tz' || k === 'template') return false;
+      var v = d[k];
+      if (Array.isArray(v)) return v.some(function (r) { return isObj(r) && (!dsBlank(r.band) || !dsBlank(r.time)); });
+      return !dsBlank(v);
+    });
   }
   var DS_FILLER = {};
   ['the', 'a', 'an', 'of', 'at', 'to', 'and', 'or', 'for', 'on', 'is', 'are', 'be', 'will', 'with', 'from', 'by',
@@ -5995,6 +6279,12 @@
     for (var i = 0; i < short; i++) out[order[i]] += 1;
     return out.map(back);
   }
+  function exFitClass(cells, totals) {
+    var most = function (list) { return (list || []).reduce(function (n, s) { return Math.max(n, String(s == null ? '' : s).trim().length); }, 0); };
+    var step = function (n, fits) { return n <= fits ? '' : String(Math.min(14, n)); };
+    var c = step(most(cells), 8), t = step(most(totals), 9);
+    return (c ? ' ex-n' + c : '') + (t ? ' ex-t' + t : '');
+  }
   function sumStats(inn, out, outLabel) {
     return [{ k: 'Came in', v: cents(inn) }, { k: outLabel || 'Went out', v: cents(out) }, { k: 'Net', v: cents(cents(inn) - cents(out)), net: true }];
   }
@@ -6731,7 +7021,7 @@
     var todayCosts = rows(tour && tour.extras).filter(function (x) { return x.date === today; })
       .reduce(function (t, x) { return t + num(x.amount); }, 0);
     if (todayCosts > 0) lines.push("Today's costs: " + money(todayCosts));
-    var r = round(c.net);
+    var r = cents(c.net);
     lines.push(r < 0 ? 'Balance: ' + money(-r) + ' in the red'
       : r > 0 ? 'Balance: ' + money(r) + ' in the green' : 'Balance: right at break even');
     if (c.out > 0) {
@@ -9666,7 +9956,7 @@
   function pnlNightCheck(total, sum, filled) {
     if (!filled) return 'none';
     if (total == null) return 'nototal';
-    return Math.abs(num(total) - num(sum)) >= 1 ? 'gap' : 'match';
+    return cents(num(total) - num(sum)) !== 0 ? 'gap' : 'match';
   }
   function rateHint(total, shows) {
     var t = pnlMoney(total), n = pnlCount(shows);
@@ -9716,9 +10006,9 @@
     (Array.isArray(o.other) ? o.other : []).forEach(function (x) { raw.other.push(x); });
     var doc = pnlClean(raw), warn = [], gap = 0;
     var printed = isObj(o.printedTotals) ? pnlMoney(o.printedTotals.out) : null, sum = pnlTotals(doc).out;
-    if (printed != null && Math.abs(printed - sum) >= 1) {
+    if (printed != null && cents(printed - sum) !== 0) {
       warn.push('The file says ' + money(printed) + ' went out. These lines add up to ' + money(sum) + '.');
-      if (printed > sum) gap = cents(printed - sum);
+      if (cents(printed - sum) > 0) gap = cents(printed - sum);
     }
     var cur = pnlCurrencyWarn(o.currency);
     if (cur) warn.push(cur);
@@ -10843,7 +11133,7 @@
     DAILY_CHIPS: DAILY_CHIPS,
     DAY_BY_DAY: DAY_BY_DAY,
     ROLLOVER_HOURS: ROLLOVER_HOURS,
-    num: num, optNum: optNum, money: money, moneyCents: moneyCents, round: round,
+    num: num, optNum: optNum, money: money, moneyCents: moneyCents, round: round, cents: cents,
     pad: pad, ymd: ymd, parseDay: parseDay, tourToday: tourToday,
     addDays: addDays, daysBetween: daysBetween, tzForCity: tzForCity, zonedTime: zonedTime,
     isObj: isObj, rows: rows, byDate: byDate, showsNear: showsNear,
@@ -10858,7 +11148,7 @@
     cardDebts: cardDebts, otherDebts: otherDebts, cardSummary: cardSummary,
     guaranteeIn: guaranteeIn, merchDue: merchDue, merchTen: merchTen, merchNightlyAvg: merchNightlyAvg,
     DEPOSIT_HOW: DEPOSIT_HOW, depositHowWord: depositHowWord, paidByWords: paidByWords, depositFit: depositFit,
-    depositHitOrder: depositHitOrder, depositTies: depositTies, depositFitSay: depositFitSay,
+    depositHitOrder: depositHitOrder, depositTies: depositTies, depositLead: depositLead, depositTieLead: depositTieLead, depositFitSay: depositFitSay,
     DEPOSIT_PAYER: DEPOSIT_PAYER, depositPayerWord: depositPayerWord, depositPayerHint: depositPayerHint,
     depositPayerFit: depositPayerFit, depositHead: depositHead,
     showReviewScores: showReviewScores,
@@ -10879,6 +11169,8 @@
     pnlBookSpan: pnlBookSpan, pnlKindCheck: pnlKindCheck, pnlKindParts: pnlKindParts, pnlKindDoc: pnlKindDoc, pnlKindEditPatch: pnlKindEditPatch, pnlKindClash: pnlKindClash, pnlKindEdited: pnlKindEdited, pnlLogAdds: pnlLogAdds, pnlPartsDays: pnlPartsDays, pnlEnds: pnlEnds,
     PNL_GROUP_MAX: PNL_GROUP_MAX, pnlGroupName: pnlGroupName, pnlGroupKey: pnlGroupKey, pnlGroup: pnlGroup, pnlOnTours: pnlOnTours, pnlGroupsOf: pnlGroupsOf,
     FINISH_PNL_FREE: FINISH_PNL_FREE, pnlPlaceFree: pnlPlaceFree, pnlPlacePatch: pnlPlacePatch, pnlPlaceLanded: pnlPlaceLanded,
+    PNL_FOR_MAX: PNL_FOR_MAX, pnlForSame: pnlForSame, pnlForName: pnlForName, pnlFor: pnlFor, pnlTabOf: pnlTabOf, pnlForTabs: pnlForTabs,
+    pnlTabsShow: pnlTabsShow, pnlForCheck: pnlForCheck, pnlForLanded: pnlForLanded,
     pnlKindWhen: pnlKindWhen, pnlFromFlyer: pnlFromFlyer, pnlCards: pnlCards, pnlCardDays: pnlCardDays, pnlLogFor: pnlLogFor, pnlLogDays: pnlLogDays, pnlDaysOverlap: pnlDaysOverlap, pnlPlaceClean: pnlPlaceClean, pnlShowPlace: pnlShowPlace,
     pnlOldTyped: pnlOldTyped, pnlTypedOf: pnlTypedOf, bookIncomeLabel: bookIncomeLabel, payRunOf: payRunOf,
     pnlBookYear: pnlBookYear, pnlBookWhen: pnlBookWhen, pnlBookSummary: pnlBookSummary,
@@ -10894,6 +11186,9 @@
     pnlBudChange: pnlBudChange, pnlBudTag: pnlBudTag, pnlBudDelete: pnlBudDelete, pnlBudEntry: pnlBudEntry,
     pnlBudTagOf: pnlBudTagOf, pnlBudTagKept: pnlBudTagKept, pnlBudChips: pnlBudChips, pnlBudLeft: pnlBudLeft, pnlBudSay: pnlBudSay,
     pnlCatRename: pnlCatRename, pnlCatDeleteAll: pnlCatDeleteAll, pnlNoMerchLog: pnlNoMerchLog,
+    CAT_KEEP: CAT_KEEP, catDeleteSteps: catDeleteSteps, catsOffOf: catsOffOf, catsHeld: catsHeld, catsOffKept: catsOffKept,
+    catSlides: catSlides, catDeleteOk: catDeleteOk, catRowActs: catRowActs, catDeleteAll: catDeleteAll, catBackByName: catBackByName, pnlRowDeleteOk: pnlRowDeleteOk,
+    catsOffBack: catsOffBack,
     PNL_OWED_WHAT_MAX: PNL_OWED_WHAT_MAX, pnlOwedOk: pnlOwedOk, pnlOwedRows: pnlOwedRows, pnlOwedOn: pnlOwedOn, pnlOwedOne: pnlOwedOne,
     pnlOwedNew: pnlOwedNew, pnlOwedPaid: pnlOwedPaid, pnlOwedDelete: pnlOwedDelete, pnlOwedEdit: pnlOwedEdit, pnlOwedFromEntry: pnlOwedFromEntry,
     PNL_UPLOAD_MAX: PNL_UPLOAD_MAX, pnlUploadCat: pnlUploadCat, pnlUploadList: pnlUploadList, pnlUploadModel: pnlUploadModel, pnlUploadPatch: pnlUploadPatch,
@@ -10913,6 +11208,9 @@
     normalizeSettlement: normalizeSettlement, pickBandNumber: pickBandNumber,
     DS_AMENITIES: DS_AMENITIES, daySheetSections: daySheetSections, daySheetLines: daySheetLines, daySheetText: daySheetText,
     splitTime: splitTime, joinTime: joinTime, cleanTime: cleanTime, timeSpan: timeSpan, dsExtras: dsExtras, dsExtrasDistinct: dsExtrasDistinct, dsMoreLines: dsMoreLines,
+    DS_FIXED: DS_FIXED, DS_SECTIONS: DS_SECTIONS, DS_TPL_NAME_MAX: DS_TPL_NAME_MAX, DS_TPL_MAX: DS_TPL_MAX, dsSecHolds: dsSecHolds,
+    dsTplKeyOk: dsTplKeyOk, dsTplClean: dsTplClean, dsTemplates: dsTemplates, dsTplPut: dsTplPut, dsSheetTpl: dsSheetTpl,
+    dsSecsShown: dsSecsShown, dsAnnounced: dsAnnounced,
     nightMins: nightMins, nightNow: nightNow, busCallLeft: busCallLeft,
     DAY_BAR_GRACE: DAY_BAR_GRACE, dayClock: dayClock, dayChangeOver: dayChangeOver, dayTimeline: dayTimeline, dayAt: dayAt, dayHold: dayHold, DAY_STEP_MOST: DAY_STEP_MOST, dayStepHold: dayStepHold, dayBarEnd: dayBarEnd, dayBarState: dayBarState,
     ALARM_STAGE_LEAD: ALARM_STAGE_LEAD, ALARM_LASTCALL_LEAD: ALARM_LASTCALL_LEAD, showAlarms: showAlarms, dayStepDone: dayStepDone,
@@ -10921,7 +11219,7 @@
     showLastCall: showLastCall,
     withLastCall: withLastCall, lastCallWords: lastCallWords,
     toCSV: toCSV, closeoutCSVs: closeoutCSVs, closeoutSheets: closeoutSheets,
-    tourSummary: tourSummary, offSummary: offSummary, paySummary: paySummary, summaryRows: summaryRows, footTo: footTo,
+    tourSummary: tourSummary, offSummary: offSummary, paySummary: paySummary, summaryRows: summaryRows, footTo: footTo, exFitClass: exFitClass,
     offTourSpans: offTourSpans, offDuring: offDuring, duringSections: duringSections,
     homeBillCats: homeBillCats, homeBill: homeBill, royaltyIncome: royaltyIncome,
     summaryPdf: summaryPdf, summaryXlsx: summaryXlsx, xlsxBytes: xlsxBytes, zipBytes: zipBytes, crc32: crc32, bytesBase64: bytesBase64,
